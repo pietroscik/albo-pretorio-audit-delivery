@@ -14,7 +14,7 @@ project_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(project_root))
 
 try:
-    from src.delibere_comunali.web.auth import SimpleAuthenticator
+    from delibere_comunali.web.auth import SimpleAuthenticator
 except ImportError:
     print("Errore: Impossibile importare il modulo di autenticazione.")
     print("Assicurati di eseguire lo script dalla cartella principale del progetto (es. python scripts/create_admin_user.py ...)")

@@ -15,14 +15,14 @@ def test_tabular_extractor():
     print("Testing TabularExtractor...")
     
     try:
-        from src.delibere_comunali.parsing.tabular_extractor import TabularExtractor, TableElement
+        from delibere_comunali.parsing.tabular_extractor import TabularExtractor, TableElement
         
         # Creiamo un'istanza del TabularExtractor
         extractor = TabularExtractor()
         print("✓ TabularExtractor inizializzato correttamente")
         
         # Controlliamo che le dipendenze siano disponibili
-        from src.delibere_comunali.parsing.tabular_extractor import PDFPLUMBER_AVAILABLE, CAMELOT_AVAILABLE, TABULA_AVAILABLE
+        from delibere_comunali.parsing.tabular_extractor import PDFPLUMBER_AVAILABLE, CAMELOT_AVAILABLE, TABULA_AVAILABLE
         print(f"✓ PDFPlumber disponibile: {PDFPLUMBER_AVAILABLE}")
         print(f"✓ Camelot disponibile: {CAMELOT_AVAILABLE}")
         print(f"✓ Tabula disponibile: {TABULA_AVAILABLE}")
@@ -37,25 +37,27 @@ def test_tabular_extractor():
 
 
 def test_ocr_processor_enhancements():
-    """Test delle estensioni al sistema OCR con triage documentale."""
+    """Test delle estensioni al sistema OCR."""
     print("\nTesting OCR Processor enhancements...")
     
     try:
-        from src.delibere_comunali.parsing.ocr_processor_optimized import (
-            classify_document_layout_type,
-            extract_text_with_layout_awareness,
-            UNSTRUCTURED_AVAILABLE
+        from delibere_comunali.parsing.ocr_processor import (
+            is_pdf_scanned,
+            extract_text_from_scanned_pdf,
+            extract_text_with_fallback,
         )
         
-        print("✓ Funzioni OCR avanzate importate correttamente")
-        print(f"✓ Unstructured.io disponibile: {UNSTRUCTURED_AVAILABLE}")
+        assert callable(is_pdf_scanned)
+        assert callable(extract_text_from_scanned_pdf)
+        assert callable(extract_text_with_fallback)
+        print("✓ Funzioni OCR importate correttamente")
         
         return True
     except ImportError as e:
-        print(f"✗ Errore nell'importare funzioni OCR avanzate: {e}")
+        print(f"✗ Errore nell'importare funzioni OCR: {e}")
         return False
     except Exception as e:
-        print(f"✗ Errore generico nel test OCR avanzato: {e}")
+        print(f"✗ Errore generico nel test OCR: {e}")
         return False
 
 
@@ -64,7 +66,7 @@ def test_entity_extractor_enhancements():
     print("\nTesting Entity Extractor enhancements...")
     
     try:
-        from src.delibere_comunali.parsing.entity_extractor import EntityExtractor
+        from delibere_comunali.parsing.entity_extractor import EntityExtractor
         
         extractor = EntityExtractor()
         print("✓ EntityExtractor aggiornato inizializzato correttamente")
@@ -91,7 +93,7 @@ def test_parsed_document_updates():
     print("\nTesting ParsedDocument updates...")
     
     try:
-        from src.delibere_comunali.models.parsed_document import ParsedDocument
+        from delibere_comunali.models.parsed_document import ParsedDocument
         
         # Creiamo un documento di esempio
         doc = ParsedDocument(
@@ -138,16 +140,15 @@ def test_integration_with_sample_pdf():
                 sample_pdf = pdf_files[0]
                 print(f"✓ Trovato PDF di esempio: {sample_pdf.name}")
                 
-                # Testiamo la classificazione del layout
-                from src.delibere_comunali.parsing.ocr_processor_optimized import classify_document_layout_type
-                layout_type = classify_document_layout_type(sample_pdf)
-                print(f"  - Tipo di layout rilevato: {layout_type}")
+                from delibere_comunali.parsing.ocr_processor import (
+                    is_pdf_scanned,
+                    extract_text_with_fallback,
+                )
+                scanned = is_pdf_scanned(sample_pdf)
+                print(f"  - PDF scansionato: {scanned}")
                 
-                # Testiamo l'estrazione con consapevolezza del layout
-                from src.delibere_comunali.parsing.ocr_processor_optimized import extract_text_with_layout_awareness
-                result = extract_text_with_layout_awareness(sample_pdf)
-                print(f"  - Engine usato: {result['layout_analysis']['engine_used']}")
-                print(f"  - Numero di tabelle trovate: {result['layout_analysis'].get('table_count', 0)}")
+                text, method = extract_text_with_fallback(sample_pdf)
+                print(f"  - Metodo usato: {method}, caratteri estratti: {len(text)}")
                 
                 return True
             else:

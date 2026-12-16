@@ -5,8 +5,6 @@ import asyncio
 if sys.platform == "win32" and sys.version_info >= (3, 8):
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-import subprocess
-import sys
 from pathlib import Path
 import click
 import os
@@ -79,8 +77,8 @@ def enterprise(ente: str, workflow: str, config: str):
     Esegue il workflow enterprise per un ente specifico.
     Questo comando coordina tutti i servizi per l'analisi completa.
     """
-    from src.delibere_comunali.core.orchestrator import CentralOrchestrator
-    from src.delibere_comunali.utils.config import get_config  # Fixed import
+    from delibere_comunali.core.orchestrator import CentralOrchestrator
+    from delibere_comunali.utils.config import get_config
     
     # Load configuration
     config_obj = get_config()

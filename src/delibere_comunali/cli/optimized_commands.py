@@ -100,13 +100,11 @@ def add_optimized_commands(cli):
         try:
             import pandas as pd
 
-            from delibere_comunali.processing.post_process_classification_optimized import (
+            from delibere_comunali.processing.post_process_classification import (
                 add_confidence_to_existing_data,
                 calculate_overall_quality_metrics,
-                clear_cache,
-                enhance_model_with_resolved_data_optimized,
-                get_cache_stats,
-                resolve_ambiguities_with_ml_optimized,
+                enhance_model_with_resolved_data,
+                resolve_ambiguities_with_ml,
             )
             from delibere_comunali.utils.config import get_tenant_dir
 
@@ -141,7 +139,7 @@ def add_optimized_commands(cli):
                 f"   Metriche iniziali: {initial_metrics['classification_quality_index']:.2f} QI"
             )
 
-            # Risolvi ambiguità con parallelizzazione
+            # Risolvi ambiguità con ML / regole
             start_time = time.time()
 
             # Carica il modello se esiste
@@ -160,25 +158,18 @@ def add_optimized_commands(cli):
                     else:
                         model = model_bundle
                     model_loaded = True
-                    print(f"   ✅ Modello ML caricato")
+                    print("   ✅ Modello ML caricato")
                 except Exception as e:
                     print(f"   ⚠️  Errore nel caricamento del modello: {e}")
 
-            # Applica il post-processing ottimizzato
+            # Applica il post-processing
             if model_loaded:
-                df = resolve_ambiguities_with_ml_optimized(
-                    df, model, vectorizer_loaded, max_workers=max_workers
-                )
+                df = resolve_ambiguities_with_ml(df, model, vectorizer_loaded)
             else:
-                # Solo regole senza ML
-                df = resolve_ambiguities_with_ml_optimized(
-                    df, None, None, max_workers=max_workers
-                )
+                df = resolve_ambiguities_with_ml(df, None, None)
 
             # Migliora il modello
-            enhance_model_with_resolved_data_optimized(
-                df, effective_base, min_samples=min_samples
-            )
+            enhance_model_with_resolved_data(df, effective_base)
 
             # Salva i risultati
             df.to_csv(allegati_path, index=False)
@@ -196,10 +187,6 @@ def add_optimized_commands(cli):
                 f"   Miglioramento: +{final_metrics['classification_quality_index'] - initial_metrics['classification_quality_index']:.2f}"
             )
 
-            # Statistiche cache
-            cache_stats = get_cache_stats()
-            print(f"   Cache: {cache_stats['hits']} hit, {cache_stats['misses']} miss")
-
         except Exception as e:
             print(
                 f"❌ Errore durante il post-processing ottimizzato: {e}",
@@ -209,15 +196,19 @@ def add_optimized_commands(cli):
     @cli.command()
     def clear_ocr_cache():
         """
-        Svuota la cache delle regole di classificazione.
+        Svuota le cache OCR e testuali in memoria e su disco.
         """
         try:
-            from delibere_comunali.processing.post_process_classification_optimized import (
-                clear_cache,
+            from delibere_comunali.utils.cache import (
+                get_file_cache,
+                get_pdf_cache,
+                get_text_cache,
             )
 
-            clear_cache()
-            print("✅ Cache delle regole svuotata")
+            get_text_cache().clear()
+            get_pdf_cache().clear()
+            get_file_cache().clear()
+            print("✅ Cache OCR e testuale svuotate")
         except Exception as e:
             print(f"❌ Errore nello svuotamento della cache: {e}", file=sys.stderr)
 

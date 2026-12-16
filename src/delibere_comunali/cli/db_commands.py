@@ -18,7 +18,7 @@ def add_db_commands(cli):
     @click.option('--use-tfidf/--no-tfidf', default=True, help='Usa TF-IDF')
     @click.option('--use-embeddings/--no-embeddings', default=False, help='Usa word embeddings')
     @click.option('--use-text-features/--no-text-features', default=True, help='Usa feature testuali')
-    def extract-features(base: str, ente: str, output_dir: str, use_tfidf: bool, use_embeddings: bool, use_text_features: bool):
+    def extract_features(base: str, ente: str, output_dir: str, use_tfidf: bool, use_embeddings: bool, use_text_features: bool):
         """
         Estrae feature avanzate dai documenti per il modello ML.
         
@@ -106,7 +106,7 @@ def add_db_commands(cli):
     @cli.command()
     @click.option('--base', default='data/baiano/albo_download', help='Cartella base dei dati.')
     @click.option('--ente', default=None, help='Identificativo ente (opzionale)')
-    def analyze-db(base: str, ente: str):
+    def analyze_db(base: str, ente: str):
         """
         Analizza il database e mostra statistiche.
         
@@ -153,7 +153,7 @@ def add_db_commands(cli):
     @click.option('--columns', required=True, help='Colonne da indicizzare (separate da virgola)')
     @click.option('--unique/--no-unique', default=False, help='Crea indice univoco')
     @click.option('--index-name', default=None, help='Nome dell\'indice (opzionale)')
-    def create-index(table: str, columns: str, unique: bool, index_name: str):
+    def create_index(table: str, columns: str, unique: bool, index_name: str):
         """
         Crea un indice su una tabella del database.
         
@@ -184,7 +184,7 @@ def add_db_commands(cli):
     
     @cli.command()
     @click.option('--query', required=True, help='Query SQL da spiegare')
-    def explain-query(query: str):
+    def explain_query(query: str):
         """
         Mostra il piano di esecuzione di una query SQL.
         
@@ -209,7 +209,7 @@ def add_db_commands(cli):
             print(f"❌ Errore durante l'analisi della query: {e}", file=sys.stderr)
     
     @cli.command()
-    def db-stats():
+    def db_stats():
         """
         Mostra le statistiche del database.
         
@@ -258,7 +258,7 @@ def add_db_commands(cli):
     
     @cli.command()
     @click.option('--pattern', default=None, help='Pattern per filtrare le chiavi (opzionale)')
-    def clear-cache(pattern: str):
+    def clear_cache(pattern: str):
         """
         Svuota la cache Redis.
         
@@ -286,7 +286,7 @@ def add_db_commands(cli):
     @click.option('--target-column', default='category', help='Colonna target')
     @click.option('--method', default='kbest', help='Metodo di selezione (kbest, rfe, pca)')
     @click.option('--k', default=1000, type=int, help='Numero di feature da selezionare')
-    def select-features(base: str, ente: str, feature_file: str, target_column: str, method: str, k: int):
+    def select_features(base: str, ente: str, feature_file: str, target_column: str, method: str, k: int):
         """
         Seleziona le feature più importanti per il modello.
         

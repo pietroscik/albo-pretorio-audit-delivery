@@ -1,13 +1,16 @@
 import argparse
 import pandas as pd
 from typing import Dict
-from validation_utils import (
+from delibere_comunali.utils.validation_utils import (
     calculate_tipologia_confidence,
     calculate_importi_confidence,
     calculate_overall_confidence,
 )
-from new_albo_scraper import infer_tipologia_from_filename, infer_tipologia_from_oggetto
-from analyze_albo import extract_importi
+from delibere_comunali.scraping.utils import (
+    infer_tipologia_from_filename,
+    infer_tipologia_from_oggetto,
+)
+from delibere_comunali.patterns.albo_patterns import extract_importi
 
 def validate_document(row_meta, row_allegati=None) -> Dict:
     url = row_meta.get("page_url", "")

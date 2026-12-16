@@ -26,10 +26,10 @@ import redis
 import pandas as pd
 from faker import Faker
 
-from src.delibere_comunali.parsing.ocr_processor import is_pdf_scanned, extract_text_from_scanned_pdf
-from src.delibere_comunali.parsing.text_extractor import TextExtractor
-from src.delibere_comunali.utils.config import get_config
-from src.delibere_comunali.utils.logger import get_logger
+from delibere_comunali.parsing.ocr_processor import is_pdf_scanned, extract_text_from_scanned_pdf
+from delibere_comunali.parsing.text_extractor import TextExtractor
+from delibere_comunali.utils.config import get_config
+from delibere_comunali.utils.logger import get_logger
 
 logger = get_logger(__name__)
 fake = Faker('it_IT')
