@@ -3,7 +3,6 @@ import pytest
 from delibere_comunali.parsing.entity_extractor import (
     EntityExtractor,
     normalize_amount,
-    normalizza_beneficiario,
 )
 
 

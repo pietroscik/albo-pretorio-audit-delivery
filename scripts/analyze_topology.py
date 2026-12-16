@@ -9,7 +9,7 @@ import re
 # Aggiungi il percorso alla root del progetto per importare i moduli da src
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
-from src.delibere_comunali.utils.config import get_tenant_dir
+from delibere_comunali.utils.config import get_tenant_dir
 
 logger = logging.getLogger("analyze_topology")
 logging.basicConfig(level=logging.INFO)

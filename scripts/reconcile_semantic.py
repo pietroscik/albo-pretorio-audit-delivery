@@ -13,7 +13,7 @@ def clean_text(text):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base", default="albo_download")
+    parser.add_argument("--base", default="data/avella/albo_download")
     args = parser.parse_args()
     
     base = Path(args.base)

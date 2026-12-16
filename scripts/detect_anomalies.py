@@ -67,7 +67,7 @@ def normalizza_rup(testo_rup: str) -> str:
 
 def main():
     parser = argparse.ArgumentParser(description="Motore Antifrode: Rilevamento Frazionamento Appalti.")
-    parser.add_argument("--base", default="albo_download", help="Cartella base dei dati.")
+    parser.add_argument("--base", default="data/avella/albo_download", help="Cartella base dei dati.")
     args = parser.parse_args()
 
     base = Path(args.base)

@@ -15,7 +15,7 @@ def add_active_learning_commands(cli):
     @click.option('--base', default='data/baiano/albo_download', help='Cartella base dei dati.')
     @click.option('--ente', default=None, help='Identificativo ente (opzionale)')
     @click.option('--min-feedback', default=50, type=int, help='Numero minimo di feedback per retraining')
-    def retrain-with-feedback(base: str, ente: str, min_feedback: int):
+    def retrain_with_feedback(base: str, ente: str, min_feedback: int):
         """
         Retraina il modello ML con i feedback raccolti.
         
@@ -58,7 +58,7 @@ def add_active_learning_commands(cli):
     @cli.command()
     @click.option('--base', default='data/baiano/albo_download', help='Cartella base dei dati.')
     @click.option('--ente', default=None, help='Identificativo ente (opzionale)')
-    def show-feedback-stats(base: str, ente: str):
+    def show_feedback_stats(base: str, ente: str):
         """
         Mostra le statistiche dei feedback raccolti.
         
@@ -106,16 +106,14 @@ def add_active_learning_commands(cli):
     @click.option('--base', default='data/baiano/albo_download', help='Cartella base dei dati.')
     @click.option('--ente', default=None, help='Identificativo ente (opzionale)')
     @click.option('--output', default='feedback_requests.json', help='File di output per le richieste')
-    def generate-feedback-requests(base: str, ente: str, output: str):
+    def generate_feedback_requests(base: str, ente: str, output: str):
         """
         Genera un file con le richieste di feedback per documenti incerti.
         
         ACTIVE LEARNING: Identifica documenti con bassa confidenza.
         """
         try:
-            from delibere_comunali.processing.post_process_classification_active import (
-                get_active_learning_post_processor
-            )
+            from delibere_comunali.ml.active_learning import should_request_feedback
             from delibere_comunali.utils.config import get_tenant_dir
             import pandas as pd
             
@@ -137,15 +135,33 @@ def add_active_learning_commands(cli):
             df = pd.read_csv(allegati_path)
             print(f"   Documenti caricati: {len(df)}")
             
-            # Crea il post-processor con Active Learning
-            post_processor = get_active_learning_post_processor()
-            
-            # Identifica documenti incerti
-            uncertain_df = post_processor.identify_uncertain_predictions(df)
+            # Identifica documenti incerti tramite soglia di confidenza
+            conf_col = next(
+                (c for c in ("classification_confidence", "confidence") if c in df.columns),
+                None,
+            )
+            if conf_col:
+                uncertain_mask = df[conf_col].apply(
+                    lambda v: True if pd.isna(v) else should_request_feedback(float(v))
+                )
+                uncertain_df = df[uncertain_mask]
+            else:
+                uncertain_df = df
             print(f"   Documenti incerti: {len(uncertain_df)}")
             
             # Genera richieste di feedback
-            feedback_requests = post_processor.request_feedback_for_uncertain(df)
+            feedback_requests = []
+            for idx, row in uncertain_df.iterrows():
+                feedback_requests.append(
+                    {
+                        "document_id": str(row.get("pdf_path") or row.get("file_name") or idx),
+                        "original_category": str(row.get("doc_type") or row.get("category") or ""),
+                        "corrected_category": "",
+                        "oggetto": str(row.get("oggetto", "")),
+                        "text": str(row.get("text_preview", ""))[:500],
+                        "confidence": float(row[conf_col]) if conf_col and pd.notna(row[conf_col]) else None,
+                    }
+                )
             
             # Salva le richieste
             output_path = Path(output)
@@ -161,20 +177,19 @@ def add_active_learning_commands(cli):
     @click.option('--feedback-file', required=True, help='File JSON con i feedback da applicare')
     @click.option('--base', default='data/baiano/albo_download', help='Cartella base dei dati.')
     @click.option('--ente', default=None, help='Identificativo ente (opzionale)')
-    def apply-feedback(base: str, ente: str, feedback_file: str):
+    def apply_feedback(base: str, ente: str, feedback_file: str):
         """
         Applica i feedback da un file JSON e aggiorna i dati.
         
-        ACTIVE LEARNING: Applica correzioni utente e retrain modello.
+        ACTIVE LEARNING: Applica correzioni utente e salva i feedback per il retraining.
         """
         try:
-            from delibere_comunali.processing.post_process_classification_active import (
-                get_active_learning_post_processor,
-                Feedback
+            from delibere_comunali.ml.feedback_handler import (
+                Feedback,
+                get_feedback_manager,
             )
             from delibere_comunali.utils.config import get_tenant_dir
             import pandas as pd
-            import json
             
             effective_ente = ente or 'baiano'
             effective_base = Path(base) if base else get_tenant_dir(effective_ente) / "albo_download"
@@ -203,6 +218,8 @@ def add_active_learning_commands(cli):
             # Converte i feedback
             feedbacks = []
             for item in feedback_data:
+                if not item.get('corrected_category'):
+                    continue
                 feedback = Feedback(
                     document_id=item.get('document_id', ''),
                     original_category=item.get('original_category', ''),
@@ -214,17 +231,21 @@ def add_active_learning_commands(cli):
                 )
                 feedbacks.append(feedback)
             
-            # Carica il DataFrame
+            # Salva i feedback nello store
+            manager = get_feedback_manager()
+            saved = manager.feedback_store.save_batch_feedback(feedbacks)
+            
+            # Aggiorna il DataFrame se presente la colonna identificativa
             df = pd.read_csv(allegati_path)
+            id_col = next((c for c in ("pdf_path", "file_name") if c in df.columns), None)
+            cat_col = next((c for c in ("doc_type", "category") if c in df.columns), None)
+            if id_col and cat_col:
+                corrections = {fb.document_id: fb.corrected_category for fb in feedbacks}
+                mask = df[id_col].astype(str).isin(corrections)
+                df.loc[mask, cat_col] = df.loc[mask, id_col].astype(str).map(corrections)
+                df.to_csv(allegati_path, index=False)
             
-            # Applica i feedback
-            post_processor = get_active_learning_post_processor()
-            df_updated = post_processor.apply_feedback_and_update(df, feedbacks)
-            
-            # Salva i dati aggiornati
-            df_updated.to_csv(allegati_path, index=False)
-            
-            print(f"✅ Applicati {len(feedbacks)} feedback e aggiornati i dati")
+            print(f"✅ Salvati {saved} feedback e aggiornati i dati in {allegati_path}")
             
         except Exception as e:
             print(f"❌ Errore durante l'applicazione dei feedback: {e}", file=sys.stderr)
@@ -232,7 +253,7 @@ def add_active_learning_commands(cli):
     @cli.command()
     @click.option('--base', default='data/baiano/albo_download', help='Cartella base dei dati.')
     @click.option('--ente', default=None, help='Identificativo ente (opzionale)')
-    def clear-feedback(base: str, ente: str):
+    def clear_feedback(base: str, ente: str):
         """
         Svuota tutti i feedback raccolti.
         

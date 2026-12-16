@@ -8,8 +8,11 @@ which is essential for E.N.I.A. compliance and auditability.
 
 from datetime import datetime, date
 from enum import Enum
-from typing import Any, Dict, Optional, List
+from typing import TYPE_CHECKING, Any, Dict, Optional, List
 from pydantic import BaseModel, Field, field_validator
+
+if TYPE_CHECKING:
+    import networkx as nx
 
 
 # =============================================================================

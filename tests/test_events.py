@@ -2,12 +2,12 @@
 import pytest
 import unittest
 from datetime import datetime
-from src.delibere_comunali.models.administrative_event import (
+from delibere_comunali.models.administrative_event import (
     AdministrativeEvent, EventType, DocumentType, Actor, ActorType
 )
-from src.delibere_comunali.models.procedure import Procedure, ProcedureStatus
-from src.delibere_comunali.processing.routers.event_router import classify_document, classify_event, route_document
-from src.delibere_comunali.models.procedure_builder import ProcedureBuilder
+from delibere_comunali.models.procedure import Procedure, ProcedureStatus
+from delibere_comunali.processing.routers.event_router import classify_document, classify_event, route_document
+from delibere_comunali.models.procedure_builder import ProcedureBuilder
 
 # --- Test per AdministrativeEvent ---
 class TestAdministrativeEvent:

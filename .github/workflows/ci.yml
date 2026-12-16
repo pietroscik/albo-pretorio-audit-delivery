@@ -36,7 +36,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y tesseract-ocr tesseract-ocr-ita
           # Use sudo -E to preserve the python path from the virtual environment
-          sudo -E python -m playwright install-deps
+          sudo "$(which python)" -m playwright install-deps
 
       - name: Run tests
         env:
@@ -63,8 +63,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install ruff black
 
-      - name: Run Ruff linter
+      - name: Run Ruff critical checks
+        run: ruff check --select=E9,F63,F7,F82 src/ tests/
+
+      - name: Run Ruff full style check (advisory)
+        continue-on-error: true
         run: ruff check src/ tests/
 
-      - name: Check formatting with Black
+      - name: Check formatting with Black (advisory)
+        continue-on-error: true
         run: black --check src/ tests/

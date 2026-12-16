@@ -11,7 +11,7 @@ st.markdown("Esplora le relazioni tra Atti, Beneficiari, RUP e Capitoli di Spesa
 
 @st.cache_data
 def load_graph():
-    gexf_path = Path("albo_download/report/knowledge_graph.gexf")
+    gexf_path = Path("data/avella/albo_download/report/knowledge_graph.gexf")
     if not gexf_path.exists():
         return None
     return nx.read_gexf(str(gexf_path))
@@ -105,7 +105,7 @@ var options = {
 }
 """)
 
-path_html = "albo_download/report/temp_graph.html"
+path_html = "data/avella/albo_download/report/temp_graph.html"
 net.save_graph(path_html)
 
 with open(path_html, 'r', encoding='utf-8') as f:

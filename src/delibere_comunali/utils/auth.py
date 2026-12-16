@@ -37,6 +37,13 @@ except ImportError:
     jwt = None
     FLASK_AVAILABLE = False
 
+logger = logging.getLogger(__name__)
+
+
+class AuthError(Exception):
+    """Eccezione per errori di autenticazione."""
+
+
 
 class AuthenticationError(Exception):
     """Eccezione personalizzata per errori di autenticazione."""

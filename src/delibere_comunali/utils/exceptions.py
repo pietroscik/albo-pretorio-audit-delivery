@@ -286,7 +286,7 @@ def handle_exception(
     Returns:
         AlboPretorioError instance (if not re-raising)
     """
-    from logger import get_logger
+    from delibere_comunali.utils.logger import get_logger
     
     if logger is None:
         logger = get_logger()

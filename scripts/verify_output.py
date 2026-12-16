@@ -5,7 +5,7 @@ import pandas as pd
 import sys
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-DEFAULT_EXCEL_PATH = SCRIPT_DIR / "albo_download" / "albo_analisi.xlsx"
+DEFAULT_EXCEL_PATH = SCRIPT_DIR.parent / "data" / "avella" / "albo_download" / "albo_analisi.xlsx"
 SHEET_NAME_ANALISI = "pdf_analisi"
 
 # --- SCRIPT ---

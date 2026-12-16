@@ -4,6 +4,14 @@ FROM mcr.microsoft.com/playwright/python:v1.44.0-jammy
 # Imposta la directory di lavoro
 WORKDIR /app
 
+# Installa dipendenze di sistema per OCR (Tesseract), PDF (Poppler) e firma digitale P7M (OpenSSL)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    tesseract-ocr \
+    tesseract-ocr-ita \
+    poppler-utils \
+    openssl \
+    && rm -rf /var/lib/apt/lists/*
+
 # Copia i file di dipendenza prima del codice sorgente per sfruttare la cache Docker
 COPY requirements.txt .
 
@@ -17,21 +25,19 @@ COPY . .
 # Installa il pacchetto in modalità sviluppo per rendere disponibili i moduli
 RUN pip install -e .
 
-# Aggiungi la directory principale al PYTHONPATH
-ENV PYTHONPATH=/app:$PYTHONPATH
+# Aggiungi la directory src al PYTHONPATH
+ENV PYTHONPATH=/app/src:/app:$PYTHONPATH
 
-# Crea le directory necessarie per i dati
-RUN mkdir -p data/sperone/albo_download/pdf \
-    && mkdir -p data/albo_download/report \
-    && mkdir -p logs
+# Crea le directory necessarie per i dati e i log
+RUN mkdir -p data logs
 
 # Imposta l'utente non-root per motivi di sicurezza
 RUN groupadd -r appgroup && useradd -r -g appgroup appuser && \
     chown -R appuser:appgroup /app
 USER appuser
 
-# Espose la porta per eventuali dashboard Streamlit
+# Espone le porte per eventuali dashboard Streamlit
 EXPOSE 8501 8502 8503 8504
 
 # Comando di default
-CMD ["python", "-m", "src.delibere_comunali.scraping.new_albo_scraper", "--ente", "sperone", "--max-pages", "1"]
+CMD ["python", "-m", "delibere_comunali.scraping.new_albo_scraper", "--help"]
