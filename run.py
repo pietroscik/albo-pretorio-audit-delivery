@@ -67,24 +67,25 @@ def cli():
 
 
 @cli.command()
-@click.argument('ente', type=str)
+@click.argument('ente_arg', metavar='[ENTE]', required=False, default=None)
+@click.option('--ente', 'ente_opt', type=str, default=None, help='Identificativo ente (alternativa all\'argomento posizionale)')
 @click.option('-w', '--workflow', type=click.Choice(['full', 'analyze-only', 'scrape-only']), default='full', 
               help='Tipo di workflow da eseguire: full (default), analyze-only (solo analisi), scrape-only (solo scraping)')
 @click.option('-c', '--config', type=str, default='default', 
               help='Nome del file di configurazione da utilizzare')
-def enterprise(ente: str, workflow: str, config: str):
+def enterprise(ente_arg: str, ente_opt: str, workflow: str, config: str):
     """
     Esegue il workflow enterprise per un ente specifico.
     Questo comando coordina tutti i servizi per l'analisi completa.
     """
+    ente = ente_opt or ente_arg
+    if not ente:
+        raise click.UsageError("Specificare l'ente come argomento posizionale o tramite --ente (es. `python run.py enterprise sperone`).")
+
     from delibere_comunali.core.orchestrator import CentralOrchestrator
-    from delibere_comunali.utils.config import get_config
-    
-    # Load configuration
-    config_obj = get_config()
-    
-    # Initialize orchestrator
-    orchestrator = CentralOrchestrator(config_obj)
+
+    # Initialize orchestrator with the target entity
+    orchestrator = CentralOrchestrator(ente=ente)
     
     # Map workflow options to corresponding parameters
     workflow_mapping = {
@@ -101,7 +102,6 @@ def enterprise(ente: str, workflow: str, config: str):
         custom_params = {'skip_risk': True, 'skip_kpi': True, 'skip_ml': True, 'skip_audit': True}
     elif workflow == 'analyze-only':
         # For analysis only, we want to run analysis but not scraping
-        # The orchestrator should handle this appropriately
         custom_params = {'skip_scraping': True}
     
     results = orchestrator.run_workflow(

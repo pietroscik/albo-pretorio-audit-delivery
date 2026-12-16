@@ -19,32 +19,39 @@ import logging
 # Suppressione avvisi specifici di PyTorch
 warnings.filterwarnings("ignore", message=".*torch.classes.*")
 
-# Import del modulo di autenticazione con gestione dell'errore
+# --- CONFIGURAZIONE PAGINA (deve essere la prima chiamata Streamlit) ---
+st.set_page_config(
+    page_title="Albo Pretorio Intelligence - Piattaforma Audit",
+    page_icon="🏛️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# Import del modulo di autenticazione con gestione fail-closed
+ALLOW_GUEST_MODE = os.getenv("ALLOW_GUEST_MODE", "").lower() == "true"
 try:
     from delibere_comunali.web.auth import authenticate_user
     AUTH_AVAILABLE = True
-except RuntimeError as e:
-    if "bcrypt is required" in str(e):
-        # Se bcrypt non è disponibile, possiamo comunque procedere senza autenticazione
-        AUTH_AVAILABLE = False
-        
-        # Definiamo una funzione di fallback per l'autenticazione
+except (ImportError, RuntimeError) as e:
+    AUTH_AVAILABLE = False
+    if ALLOW_GUEST_MODE:
         def authenticate_user():
-            # Senza autenticazione, consenti l'accesso come guest
             return True, "guest", "guest"
     else:
-        # Se c'è un altro tipo di errore, solleva l'eccezione
-        raise e
+        st.error(
+            f"🔒 Modulo di autenticazione non disponibile ({e}). "
+            "Installa `bcrypt` (`pip install bcrypt`) oppure imposta `ALLOW_GUEST_MODE=true` "
+            "solo in ambienti locali di sviluppo."
+        )
+        st.stop()
 
 # Definizione di PROJECT_ROOT
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 
 # --- AUTENTICAZIONE ---
-# Verifica se l'utente è autenticato
 authenticated, user_name, user_role = authenticate_user()
 
 if not authenticated:
-    # Se non autenticato, mostra solo la pagina di login
     st.stop()
 
 def _norm_pdf_key(v):
@@ -61,14 +68,6 @@ try:
     MATPLOTLIB_AVAILABLE = True
 except ImportError:
     MATPLOTLIB_AVAILABLE = False
-
-# --- CONFIGURAZIONE PAGINA ---
-st.set_page_config(
-    page_title="Albo Pretorio Intelligence - Piattaforma Audit", 
-    page_icon="🏛️", 
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
 
 # --- CSS PERSONALIZZATO (v2.0) ---
 st.markdown("""
