@@ -34,7 +34,7 @@ def _load_pyproject_dependencies(path: Path):
     if tomllib is not None:
         return tomllib.loads(text)["project"]["dependencies"]
     # Python 3.10 fallback without external tomli dependency
-    m = re.search(r"dependencies\s*=\s*\[(.*?)\]", text, re.DOTALL)
+    m = re.search(r"^dependencies\s*=\s*\[(.*?)^\]", text, re.DOTALL | re.MULTILINE)
     assert m, "Could not locate dependencies list in pyproject.toml"
     return re.findall(r'"([^"]+)"', m.group(1))
 
