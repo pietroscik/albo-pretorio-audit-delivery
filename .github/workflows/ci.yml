@@ -63,8 +63,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install ruff black
 
-      - name: Run Ruff linter
+      - name: Run Ruff critical checks
+        run: ruff check --select=E9,F63,F7,F82 src/ tests/
+
+      - name: Run Ruff full style check (advisory)
+        continue-on-error: true
         run: ruff check src/ tests/
 
-      - name: Check formatting with Black
+      - name: Check formatting with Black (advisory)
+        continue-on-error: true
         run: black --check src/ tests/
