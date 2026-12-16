@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS atti_estratti (
     cig TEXT,
     cup TEXT,
     iban TEXT,
+    piva TEXT,
+    cf TEXT,
     beneficiario_norm TEXT,
     importo_max REAL,
     importi_json TEXT,
@@ -92,6 +94,7 @@ CREATE INDEX IF NOT EXISTS idx_atti_istat_data ON atti_metadati(codice_istat, da
 CREATE INDEX IF NOT EXISTS idx_atti_prov_reg ON atti_metadati(provincia, regione);
 CREATE INDEX IF NOT EXISTS idx_atti_triage_status ON atti_metadati(triage_level, ingestion_status);
 CREATE INDEX IF NOT EXISTS idx_estratti_benef_prov ON atti_estratti(beneficiario_norm, provincia);
+CREATE INDEX IF NOT EXISTS idx_estratti_piva ON atti_estratti(piva);
 CREATE INDEX IF NOT EXISTS idx_estratti_iban ON atti_estratti(iban);
 CREATE INDEX IF NOT EXISTS idx_estratti_cig ON atti_estratti(cig);
 CREATE INDEX IF NOT EXISTS idx_estratti_sha256 ON atti_estratti(pdf_sha256);
@@ -462,7 +465,7 @@ class TerritorialStore:
         )
         payload = {
             "atto_uid": extraction["atto_uid"],
-            "codice_istat": extraction.get("codice_istat", ""),
+            "codice_istat": normalize_istat(extraction.get("codice_istat", "")),
             "nome_comune": extraction.get("nome_comune", ""),
             "provincia": (extraction.get("provincia") or "").upper(),
             "regione": extraction.get("regione", ""),
@@ -472,6 +475,8 @@ class TerritorialStore:
             "cig": (extraction.get("cig") or "").upper(),
             "cup": (extraction.get("cup") or "").upper(),
             "iban": (extraction.get("iban") or "").upper(),
+            "piva": (extraction.get("piva") or "").strip(),
+            "cf": (extraction.get("cf") or "").upper().strip(),
             "beneficiario_norm": (extraction.get("beneficiario_norm") or "").upper().strip(),
             "importo_max": extraction.get("importo_max"),
             "importi_json": importi_json,
@@ -482,11 +487,11 @@ class TerritorialStore:
                 """
                 INSERT INTO atti_estratti (
                     atto_uid, codice_istat, nome_comune, provincia, regione,
-                    pdf_sha256, text_source, text_len, cig, cup, iban,
+                    pdf_sha256, text_source, text_len, cig, cup, iban, piva, cf,
                     beneficiario_norm, importo_max, importi_json, extracted_at
                 ) VALUES (
                     :atto_uid, :codice_istat, :nome_comune, :provincia, :regione,
-                    :pdf_sha256, :text_source, :text_len, :cig, :cup, :iban,
+                    :pdf_sha256, :text_source, :text_len, :cig, :cup, :iban, :piva, :cf,
                     :beneficiario_norm, :importo_max, :importi_json, :extracted_at
                 )
                 ON CONFLICT(atto_uid) DO UPDATE SET
@@ -496,6 +501,8 @@ class TerritorialStore:
                     cig = excluded.cig,
                     cup = excluded.cup,
                     iban = excluded.iban,
+                    piva = excluded.piva,
+                    cf = excluded.cf,
                     beneficiario_norm = excluded.beneficiario_norm,
                     importo_max = excluded.importo_max,
                     importi_json = excluded.importi_json,

@@ -31,8 +31,10 @@ from delibere_comunali.patterns.albo_patterns import (
     RX_BENEF,
     RX_CIG,
     RX_CUP,
-    RX_IBAN,
     extract_importi,
+    extract_valid_cf,
+    extract_valid_iban,
+    extract_valid_piva,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,10 +99,12 @@ def normalize_beneficiario(nome: str) -> str:
 
 
 def extract_structured_entities_fast(text: str, doc_type: str = "") -> Dict[str, Any]:
-    """Estrae rapidamente CIG, CUP, IBAN, beneficiario e importi dal testo nativo."""
+    """Estrae rapidamente CIG, CUP, IBAN (MOD-97), P.IVA (checksum), CF, beneficiario e importi."""
     m_cig = RX_CIG.search(text)
     m_cup = RX_CUP.search(text)
-    m_iban = RX_IBAN.search(text)
+    iban = extract_valid_iban(text)
+    piva = extract_valid_piva(text)
+    cf = extract_valid_cf(text)
 
     benef_raw = ""
     for rx in RX_BENEF:
@@ -117,7 +121,9 @@ def extract_structured_entities_fast(text: str, doc_type: str = "") -> Dict[str,
     return {
         "cig": m_cig.group(1).upper() if m_cig else "",
         "cup": m_cup.group(1).upper() if m_cup else "",
-        "iban": re.sub(r"\s+", "", m_iban.group(0)).upper() if m_iban else "",
+        "iban": iban,
+        "piva": piva,
+        "cf": cf,
         "beneficiario_norm": normalize_beneficiario(benef_raw),
         "importi": importi,
         "importo_max": importo_max,
@@ -233,6 +239,8 @@ class Level1Worker:
                         "cig": cached.get("cig", ""),
                         "cup": cached.get("cup", ""),
                         "iban": cached.get("iban", ""),
+                        "piva": cached.get("piva", ""),
+                        "cf": cached.get("cf", ""),
                         "beneficiario_norm": cached.get("beneficiario_norm", ""),
                         "importo_max": cached.get("importo_max"),
                         "importi": cached.get("importi_json", "[]"),
