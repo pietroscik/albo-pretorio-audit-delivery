@@ -1,0 +1,285 @@
+"""
+Motore asincrono Livello 0 (solo metadati, multi-comune) per l'ingestion territoriale v2.
+
+Principi architetturali:
+- Concorrenza asincrona su N comuni diversi contemporaneamente (`max_concurrency`).
+- Rate-limiting gentile **per singolo dominio** (`PerDomainRateLimiter`): non sovraccarica
+  mai il singolo Comune pur scalando orizzontalmente su province/regioni.
+- Zero download PDF e zero Playwright nel percorso caldo: estrae solo metadati lista,
+  applica `triage_atto()` e accoda in `TerritorialStore` solo gli atti rilevanti (L1/L2).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import urllib.parse as up
+import urllib.request
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+from delibere_comunali.ingestion.territorial_store import TerritorialStore
+from delibere_comunali.ingestion.triage import TriageLevel, triage_atto
+
+logger = logging.getLogger(__name__)
+
+AsyncFetcher = Callable[[str], Awaitable[str]]
+
+
+@dataclass
+class ComuneTarget:
+    codice_istat: str
+    nome_comune: str
+    url_albo_pretorio: str
+    provincia: str = ""
+    regione: str = ""
+    scraper_adapter: str = ""
+
+    @classmethod
+    def from_row(cls, row: Dict[str, Any]) -> "ComuneTarget":
+        return cls(
+            codice_istat=str(row.get("codice_istat", "")).strip(),
+            nome_comune=str(row.get("nome_comune", "")).strip(),
+            url_albo_pretorio=str(row.get("url_albo_pretorio", "")).strip(),
+            provincia=str(row.get("provincia", "")).strip().upper(),
+            regione=str(row.get("regione", "")).strip(),
+            scraper_adapter=str(row.get("scraper_adapter", "")).strip(),
+        )
+
+
+@dataclass
+class HarvestResult:
+    run_id: str
+    comuni_total: int = 0
+    comuni_ok: int = 0
+    comuni_failed: int = 0
+    atti_seen: int = 0
+    atti_new: int = 0
+    atti_l1_queued: int = 0
+    atti_l2_queued: int = 0
+    duration_sec: float = 0.0
+    errors: Dict[str, str] = field(default_factory=dict)
+
+
+class PerDomainRateLimiter:
+    """Garantisce un intervallo minimo tra richieste verso lo stesso dominio."""
+
+    def __init__(self, delay_per_domain: float = 1.0) -> None:
+        self.delay_per_domain = max(0.0, float(delay_per_domain))
+        self._locks: Dict[str, asyncio.Lock] = {}
+        self._last_request: Dict[str, float] = {}
+
+    def _get_lock(self, domain: str) -> asyncio.Lock:
+        lock = self._locks.get(domain)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[domain] = lock
+        return lock
+
+    async def acquire(self, url: str) -> None:
+        if self.delay_per_domain <= 0:
+            return
+        domain = up.urlparse(url).netloc.lower() or "default"
+        lock = self._get_lock(domain)
+        async with lock:
+            now = time.monotonic()
+            last = self._last_request.get(domain)
+            if last is not None:
+                wait = self.delay_per_domain - (now - last)
+                if wait > 0:
+                    await asyncio.sleep(wait)
+            self._last_request[domain] = time.monotonic()
+
+
+def _parse_metadata_from_html(html: str, base_url: str) -> List[Dict[str, Any]]:
+    """
+    Estrae i metadati di lista riusando `delibere_comunali.scraping.parsers.parse_list_page`.
+    Restituisce una lista normalizzata di dizionari pronti per il Triage.
+    """
+    try:
+        from delibere_comunali.scraping.parsers import parse_list_page
+
+        items = parse_list_page(html, base_url)
+        normalized: List[Dict[str, Any]] = []
+        for it in items:
+            normalized.append(
+                {
+                    "numero_atto": it.numero or "",
+                    "data_pubblicazione": it.data_pubblicazione or "",
+                    "tipologia": it.tipologia or "",
+                    "oggetto": it.oggetto or it.titolo or "",
+                    "dettaglio_url": it.dettaglio_url or "",
+                    "allegati": list(it.allegati or []),
+                }
+            )
+        return normalized
+    except Exception as exc:
+        logger.debug("Fallback parser HTML su %s: %s", base_url, exc)
+        return []
+
+
+async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
+    """Fetcher HTTP asincrono (usa `aiohttp` se presente, altrimenti `urllib` in thread)."""
+    headers = {
+        "User-Agent": (
+            "AlboPretorioRegTechBot/2.0 "
+            "(Osservatorio Territoriale Trasparenza PA; +https://github.com/pietroscik/albo-pretorio-audit-delivery)"
+        )
+    }
+    try:
+        import aiohttp
+
+        client_timeout = aiohttp.ClientTimeout(total=timeout)
+        async with aiohttp.ClientSession(timeout=client_timeout, headers=headers) as session:
+            async with session.get(url) as resp:
+                resp.raise_for_status()
+                return await resp.text(errors="replace")
+    except ImportError:
+        def _sync_get() -> str:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+
+        return await asyncio.to_thread(_sync_get)
+
+
+class Level0Harvester:
+    """Harvester asincrono multi-comune per la raccolta delta dei soli metadati."""
+
+    def __init__(
+        self,
+        store: TerritorialStore,
+        max_concurrency: int = 50,
+        delay_per_domain: float = 1.0,
+        timeout: float = 20.0,
+        fetcher: Optional[AsyncFetcher] = None,
+    ) -> None:
+        self.store = store
+        self.max_concurrency = max(1, int(max_concurrency))
+        self.rate_limiter = PerDomainRateLimiter(delay_per_domain=delay_per_domain)
+        self.timeout = float(timeout)
+        self.fetcher = fetcher
+
+    async def _fetch(self, url: str) -> str:
+        await self.rate_limiter.acquire(url)
+        if self.fetcher is not None:
+            return await self.fetcher(url)
+        return await _default_http_fetch(url, timeout=self.timeout)
+
+    async def _harvest_one(
+        self,
+        target: ComuneTarget,
+        semaphore: asyncio.Semaphore,
+    ) -> Dict[str, Any]:
+        async with semaphore:
+            try:
+                html = await self._fetch(target.url_albo_pretorio)
+                raw_items = _parse_metadata_from_html(html, target.url_albo_pretorio)
+                enriched: List[Dict[str, Any]] = []
+                l1_count = 0
+                l2_count = 0
+
+                for item in raw_items:
+                    has_att = bool(item.get("allegati")) or bool(item.get("dettaglio_url"))
+                    decision = triage_atto(
+                        tipologia=item.get("tipologia", ""),
+                        oggetto=item.get("oggetto", ""),
+                        has_attachments=has_att,
+                    )
+                    if decision.level == TriageLevel.L1_NATIVE:
+                        l1_count += 1
+                    elif decision.level == TriageLevel.L2_PRIORITY:
+                        l2_count += 1
+
+                    enriched.append(
+                        {
+                            "codice_istat": target.codice_istat,
+                            "nome_comune": target.nome_comune,
+                            "provincia": target.provincia,
+                            "regione": target.regione,
+                            "numero_atto": item.get("numero_atto", ""),
+                            "data_pubblicazione": item.get("data_pubblicazione", ""),
+                            "tipologia": item.get("tipologia", ""),
+                            "oggetto": item.get("oggetto", ""),
+                            "dettaglio_url": item.get("dettaglio_url", ""),
+                            "allegati": item.get("allegati", []),
+                            "triage_level": int(decision.level),
+                            "triage_score": decision.score,
+                            "triage_reason": decision.reason_summary,
+                            "ingestion_status": decision.ingestion_status,
+                        }
+                    )
+
+                new_count, _ = self.store.upsert_atti_batch(enriched)
+                self.store.mark_comune_ingested(target.codice_istat, "ok")
+                return {
+                    "ok": True,
+                    "codice_istat": target.codice_istat,
+                    "atti_seen": len(enriched),
+                    "atti_new": new_count,
+                    "l1": l1_count,
+                    "l2": l2_count,
+                }
+            except Exception as exc:
+                self.store.mark_comune_ingested(target.codice_istat, f"error:{type(exc).__name__}")
+                logger.warning(
+                    "Errore Livello 0 su %s (%s): %s",
+                    target.nome_comune,
+                    target.url_albo_pretorio,
+                    exc,
+                )
+                return {
+                    "ok": False,
+                    "codice_istat": target.codice_istat,
+                    "error": str(exc),
+                }
+
+    async def harvest_targets(
+        self,
+        targets: List[ComuneTarget],
+        scope: str = "custom",
+    ) -> HarvestResult:
+        run_id = uuid.uuid4().hex[:12]
+        started_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        t0 = time.monotonic()
+
+        semaphore = asyncio.Semaphore(self.max_concurrency)
+        outcomes = await asyncio.gather(
+            *(self._harvest_one(t, semaphore) for t in targets)
+        )
+
+        result = HarvestResult(run_id=run_id, comuni_total=len(targets))
+        for out in outcomes:
+            if out["ok"]:
+                result.comuni_ok += 1
+                result.atti_seen += out["atti_seen"]
+                result.atti_new += out["atti_new"]
+                result.atti_l1_queued += out["l1"]
+                result.atti_l2_queued += out["l2"]
+            else:
+                result.comuni_failed += 1
+                result.errors[out["codice_istat"]] = out["error"]
+
+        result.duration_sec = round(time.monotonic() - t0, 3)
+        finished_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+        self.store.record_run(
+            {
+                "run_id": run_id,
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "scope": scope,
+                "comuni_total": result.comuni_total,
+                "comuni_ok": result.comuni_ok,
+                "comuni_failed": result.comuni_failed,
+                "atti_seen": result.atti_seen,
+                "atti_new": result.atti_new,
+                "atti_l1_queued": result.atti_l1_queued,
+                "atti_l2_queued": result.atti_l2_queued,
+                "duration_sec": result.duration_sec,
+            }
+        )
+        return result
