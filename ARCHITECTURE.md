@@ -40,7 +40,6 @@ albo-pretorio-audit-delivery/
 ```
 
 ## Provider Supportati
-## Provider Supportati
 
 Il sistema supporta automaticamente i seguenti provider di albi pretori comunali:
 
@@ -171,16 +170,10 @@ Il sistema implementa un'architettura JavaScript-aware per gestire:
 - **Halleyweb**: Download interception con Playwright
 - **Bootstrap Italia**: Selezione di elementi basata su classi `it-*`
 - **Session Management**: Gestione automatica delle sessioni e token
-```
-# Architettura del Sistema
-
-## Panoramica
-
-Il sistema è suddiviso in diversi moduli indipendenti ma interconnessi, progettati per consentire l'analisi, classificazione e audit dei documenti presenti negli albi pretori comunali italiani.
 
 ## Diagramma Architetturale
 
-``mermaid
+```mermaid
 graph TB
     subgraph "Input Layer"
         A[Albo Pretorio Web] --> B[PDF Documents]
@@ -398,7 +391,7 @@ L'[EnterpriseOrchestrator](src/delibere_comunali/core/enterprise_orchestration.p
 - Modalità dry-run per test sicuri
 
 ### Data Coordinator
-Il [DataCoordinator](file:///c:/Users\39329\albo-pretorio-audit-delivery/src/delibere_comunali/core/data_coordinator.py#L72-L82) gestisce i dati condivisi tra i moduli e fornisce:
+Il [DataCoordinator](src/delibere_comunali/core/data_coordinator.py#L72-L82) gestisce i dati condivisi tra i moduli e fornisce:
 - Sistema centralizzato per la gestione dei dati condivisi
 - Registro delle dipendenze tra moduli
 - Log delle modifiche ai dati

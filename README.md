@@ -80,10 +80,10 @@ docker-compose exec app bash
 ### Comandi Specifici
 ```bash
 # Esegui solo lo scraping
-python -m src.delibere_comunali.scraping.new_albo_scraper --ente sperone --max-pages 5
+python -m delibere_comunali.scraping.new_albo_scraper --ente sperone --max-pages 5
 
 # Esegui solo l'analisi
-python -m src.delibere_comunali.parsing.analyze_albo --ente sperone
+python -m delibere_comunali.parsing.analyze_albo --ente sperone
 
 # Costruisci il knowledge graph
 python run.py build-kg --ente sperone
