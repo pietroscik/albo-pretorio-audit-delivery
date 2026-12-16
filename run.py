@@ -733,6 +733,34 @@ def territorial_audit(db: str, provincia: str, regione: str, threshold: float, o
         click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
+@cli.command(name="territorial-search")
+@click.argument("query", type=str)
+@click.option("--db", default="data/territorial.db", help="Percorso DB SQLite territoriale.")
+@click.option("--provincia", default=None, help="Filtra per sigla provincia (es. AV).")
+@click.option("--regione", default=None, help="Filtra per regione (es. Campania).")
+@click.option("--section", default=None, help="Filtra per sezione logica (es. DISPOSITIVO, VISTO_CONTABILE).")
+@click.option("--limit", default=10, type=int, help="Numero massimo di citazioni.")
+def territorial_search(query: str, db: str, provincia: str, regione: str, section: str, limit: int):
+    """
+    Ricerca ibrida territoriale (SQLite FTS5 BM25 + RRF) su atti indicizzati per sezioni,
+    con citazioni strutturate e auditabili (Comune, Atto, CIG, P.IVA, Importo, Estratto).
+    """
+    import json
+    from delibere_comunali.ingestion import TerritorialStore
+    from delibere_comunali.rag.territorial_rag import TerritorialHybridRAG
+
+    store = TerritorialStore(db_path=db)
+    rag = TerritorialHybridRAG(store=store)
+    hits = rag.search(
+        query=query,
+        provincia=provincia,
+        regione=regione,
+        section_type=section,
+        limit=limit,
+    )
+    click.echo(json.dumps(hits, indent=2, ensure_ascii=False))
+
+
 if __name__ == "__main__":
     # Se viene eseguito direttamente con argomenti, usa il sistema legacy
     if len(sys.argv) > 1 and sys.argv[1] not in ['-h', '--help']:
@@ -740,7 +768,8 @@ if __name__ == "__main__":
         click_commands = ['enterprise', 'audit', 'build-kg', 'post-process-classification', 
                          'analyze-topology', 'supervised-training', 'metrics-exporter', 
                          'gdpr-delete', 'privacy-report', 'control-room', 'dashboard', 'ui',
-                         'ingest-l0', 'ingest-l1', 'territorial-status', 'territorial-audit']
+                         'ingest-l0', 'ingest-l1', 'territorial-status', 'territorial-audit',
+                         'territorial-search']
         if sys.argv[1] in click_commands:
             cli()
         else:

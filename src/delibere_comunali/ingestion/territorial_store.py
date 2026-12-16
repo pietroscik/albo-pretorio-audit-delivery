@@ -98,6 +98,17 @@ CREATE INDEX IF NOT EXISTS idx_estratti_piva ON atti_estratti(piva);
 CREATE INDEX IF NOT EXISTS idx_estratti_iban ON atti_estratti(iban);
 CREATE INDEX IF NOT EXISTS idx_estratti_cig ON atti_estratti(cig);
 CREATE INDEX IF NOT EXISTS idx_estratti_sha256 ON atti_estratti(pdf_sha256);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS atti_chunks_fts USING fts5(
+    atto_uid UNINDEXED,
+    codice_istat UNINDEXED,
+    provincia UNINDEXED,
+    regione UNINDEXED,
+    section_type UNINDEXED,
+    chunk_index UNINDEXED,
+    content,
+    tokenize='unicode61 remove_diacritics 2'
+);
 """
 
 
@@ -548,4 +559,104 @@ class TerritorialStore:
         """
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def index_document_chunks(
+        self,
+        atto_uid: str,
+        chunks: Iterable[Dict[str, Any]],
+    ) -> int:
+        """Indicizza (o re-indicizza) i chunk testuali di un atto nell'indice SQLite FTS5."""
+        rows = [
+            (
+                atto_uid,
+                normalize_istat(c.get("codice_istat", "")),
+                (c.get("provincia") or "").upper(),
+                c.get("regione", ""),
+                c.get("section_type", "FULL_TEXT"),
+                int(c.get("chunk_index", idx)),
+                c.get("content", ""),
+            )
+            for idx, c in enumerate(chunks)
+            if (c.get("content") or "").strip()
+        ]
+        with self._connect() as conn:
+            conn.execute("DELETE FROM atti_chunks_fts WHERE atto_uid = ?", (atto_uid,))
+            if rows:
+                conn.executemany(
+                    """
+                    INSERT INTO atti_chunks_fts (
+                        atto_uid, codice_istat, provincia, regione,
+                        section_type, chunk_index, content
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+        return len(rows)
+
+    def search_fts(
+        self,
+        query: str,
+        provincia: Optional[str] = None,
+        regione: Optional[str] = None,
+        codice_istat: Optional[str] = None,
+        section_type: Optional[str] = None,
+        limit: int = 10,
+    ) -> List[Dict[str, Any]]:
+        """
+        Ricerca lessicale BM25 su SQLite FTS5 con filtri territoriali e join sui metadati/entità
+        per produrre citazioni strutturate e auditabili.
+        """
+        import re as _re
+
+        tokens = _re.findall(r"[0-9A-Za-zÀ-ÿ]+", (query or "").strip())
+        if not tokens:
+            return []
+        fts_query = " AND ".join(f'"{t}"' for t in tokens)
+
+        clauses = ["atti_chunks_fts MATCH ?"]
+        params: List[Any] = [fts_query]
+        if provincia:
+            clauses.append("UPPER(f.provincia) = UPPER(?)")
+            params.append(provincia.strip())
+        if regione:
+            clauses.append("LOWER(f.regione) = LOWER(?)")
+            params.append(regione.strip())
+        if codice_istat:
+            clauses.append("f.codice_istat = ?")
+            params.append(normalize_istat(codice_istat))
+        if section_type:
+            clauses.append("UPPER(f.section_type) = UPPER(?)")
+            params.append(section_type.strip())
+        params.append(int(limit))
+
+        sql = f"""
+            SELECT
+                f.atto_uid,
+                f.codice_istat,
+                f.provincia,
+                f.regione,
+                f.section_type,
+                CAST(f.chunk_index AS INTEGER) AS chunk_index,
+                snippet(atti_chunks_fts, 6, '[', ']', '...', 24) AS snippet,
+                bm25(atti_chunks_fts) AS bm25_rank,
+                m.nome_comune,
+                m.numero_atto,
+                m.data_pubblicazione,
+                m.tipologia,
+                m.oggetto,
+                m.dettaglio_url,
+                e.cig,
+                e.piva,
+                e.beneficiario_norm,
+                e.importo_max
+            FROM atti_chunks_fts f
+            LEFT JOIN atti_metadati m ON m.atto_uid = f.atto_uid
+            LEFT JOIN atti_estratti e ON e.atto_uid = f.atto_uid
+            WHERE {' AND '.join(clauses)}
+            ORDER BY bm25_rank ASC
+            LIMIT ?
+        """
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]

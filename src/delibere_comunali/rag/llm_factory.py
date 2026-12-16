@@ -77,12 +77,12 @@ def get_llm_client(prompt: str, model_priority: List[str] = None):
     if not config or not hasattr(config, 'llm'):
         # Create a simple object with default values
         class DefaultLlmConfig:
-            model_priority = ["gemini-1.5-flash"]
+            model_priority = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
             api_key = os.getenv("GOOGLE_API_KEY")
             mistral_api_key = os.getenv("MISTRAL_API_KEY")
         config = type('ConfigWithLlm', (), {'llm': DefaultLlmConfig()})()
     elif not hasattr(config.llm, 'model_priority'):
-        config.llm.model_priority = ["gemini-1.5-flash"]
+        config.llm.model_priority = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
     if not hasattr(config.llm, 'api_key'):
         config.llm.api_key = os.getenv("GOOGLE_API_KEY")
     if not hasattr(config.llm, 'mistral_api_key'):
