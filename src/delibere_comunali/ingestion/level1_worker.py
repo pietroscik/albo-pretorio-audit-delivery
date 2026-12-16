@@ -53,11 +53,31 @@ class Level1BatchResult:
     errors: Dict[str, str] = field(default_factory=dict)
 
 
+_BENEF_FALSE_POSITIVES = {
+    "DIVERSI",
+    "DIVERSE",
+    "DIVERSE DITTE",
+    "DIVERSI BENEFICIARI",
+    "APPALTATRICE",
+    "OPERATORE ECONOMICO",
+    "AGGIUDICATARI",
+    "AGGIUDICATARIO",
+    "DELLA CONVENZIONE CONSIP",
+    "CONVENZIONE CONSIP",
+    "IN REGOLA",
+    "CHE HA PRESENTATO",
+    "MAGGIORMENTE QUALIFICATA",
+    "COMUNE DI AVELLA",
+}
+
+
 def normalize_beneficiario(nome: str) -> str:
     """Normalizza la denominazione del beneficiario per il matching cross-ente."""
     if not isinstance(nome, str) or not nome.strip():
         return ""
     s = nome.upper().strip()
+    # Rimuovi suffisso burocratico Halleyweb ("- Progressivo Fornitore 123...")
+    s = re.sub(r"[-–]?\s*PROGRESSIVO\s+FORNITORE.*$", "", s, flags=re.IGNORECASE)
     stopwords = [
         r"\bDITTA\b",
         r"\bIMPRESA\b",
@@ -71,6 +91,8 @@ def normalize_beneficiario(nome: str) -> str:
         s = re.sub(sw, "", s, flags=re.IGNORECASE)
     s = re.sub(r"[^\w\s]", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
+    if len(s) < 3 or s in _BENEF_FALSE_POSITIVES or any(fp in s for fp in ("PROGRESSIVO FORNITORE", "CONVENZIONE CONSIP")):
+        return ""
     return s
 
 

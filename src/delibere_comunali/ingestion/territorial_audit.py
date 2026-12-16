@@ -49,7 +49,18 @@ def run_territorial_audit(
         if iban:
             by_iban[iban].append(r)
 
-        if importo is not None and float(importo) >= missing_cig_threshold and not cig:
+        oggetto_lower = (r.get("oggetto") or "").lower()
+        tip_lower = (r.get("tipologia") or "").lower()
+        is_budget_or_plan = any(
+            kw in oggetto_lower or kw in tip_lower
+            for kw in ("bilancio", "rendiconto", "progr_annuale", "programma annuale", "dup", "triennale")
+        )
+        if (
+            importo is not None
+            and float(importo) >= missing_cig_threshold
+            and not cig
+            and not is_budget_or_plan
+        ):
             missing_cig_alerts.append(
                 {
                     "atto_uid": r["atto_uid"],

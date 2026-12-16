@@ -75,14 +75,23 @@ _SKIP_PATTERNS = [
 ]
 
 
-def triage_atto(tipologia: str = "", oggetto: str = "", has_attachments: bool = True) -> TriageDecision:
+def triage_atto(
+    tipologia: str = "",
+    oggetto: str = "",
+    has_attachments: bool = True,
+    filename_hint: str = "",
+) -> TriageDecision:
     """
-    Valuta un atto dai soli metadati e assegna il livello di ingestion:
+    Valuta un atto dai soli metadati (inclusi eventuali nomi file/URL allegati)
+    e assegna il livello di ingestion:
     - `L0_SKIP` (0): escluso dal download PDF
     - `L1_NATIVE` (1): coda download + testo nativo
     - `L2_PRIORITY` (2): coda prioritaria (con fallback OCR/LLM)
     """
-    text = f"{tipologia or ''} {oggetto or ''}".strip()
+    clean_ogg = "" if (oggetto or "").strip().lower() in ("vai", "dettaglio", "visualizza") else (oggetto or "")
+    # Normalizza underscore/trattini nei nomi file (es. DeterminadiImpegno_Copia -> determinadiimpegno copia)
+    clean_hint = re.sub(r"[_\-/]+", " ", filename_hint or "")
+    text = f"{tipologia or ''} {clean_ogg} {clean_hint}".strip()
     if not text:
         return TriageDecision(level=TriageLevel.L0_SKIP, score=0, reasons=["metadati_vuoti"])
 

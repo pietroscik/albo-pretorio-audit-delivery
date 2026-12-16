@@ -184,10 +184,14 @@ class Level0Harvester:
 
                 for item in raw_items:
                     has_att = bool(item.get("allegati")) or bool(item.get("dettaglio_url"))
+                    hint = " ".join(
+                        [item.get("dettaglio_url", "")] + list(item.get("allegati") or [])
+                    )
                     decision = triage_atto(
                         tipologia=item.get("tipologia", ""),
                         oggetto=item.get("oggetto", ""),
                         has_attachments=has_att,
+                        filename_hint=hint,
                     )
                     if decision.level == TriageLevel.L1_NATIVE:
                         l1_count += 1

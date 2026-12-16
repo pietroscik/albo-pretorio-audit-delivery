@@ -122,6 +122,12 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def normalize_istat(code: str) -> str:
+    """Normalizza il codice ISTAT a 6 cifre con zero-padding (es. '64007' -> '064007')."""
+    s = (code or "").strip()
+    return s.zfill(6) if s.isdigit() and len(s) < 6 else s
+
+
 class TerritorialStore:
     """Repository SQL territoriale per anagrafica comuni, metadati atti e code di triage."""
 
@@ -149,7 +155,7 @@ class TerritorialStore:
         with path.open("r", encoding="utf-8", errors="replace", newline="") as f:
             reader = csv.DictReader(f)
             for row in reader:
-                codice_istat = (row.get("codice_istat") or "").strip()
+                codice_istat = normalize_istat(row.get("codice_istat") or "")
                 nome_comune = (row.get("nome_comune") or "").strip()
                 if not codice_istat or not nome_comune:
                     continue
@@ -242,8 +248,9 @@ class TerritorialStore:
         now = _utc_now_iso()
         prepared: List[Dict[str, Any]] = []
         for rec in records:
+            codice_istat = normalize_istat(rec.get("codice_istat", ""))
             uid = rec.get("atto_uid") or compute_atto_uid(
-                codice_istat=rec.get("codice_istat", ""),
+                codice_istat=codice_istat,
                 dettaglio_url=rec.get("dettaglio_url", ""),
                 numero_atto=rec.get("numero_atto", ""),
                 data_pubblicazione=rec.get("data_pubblicazione", ""),
@@ -256,7 +263,7 @@ class TerritorialStore:
             prepared.append(
                 {
                     "atto_uid": uid,
-                    "codice_istat": rec.get("codice_istat", ""),
+                    "codice_istat": codice_istat,
                     "nome_comune": rec.get("nome_comune", ""),
                     "provincia": (rec.get("provincia") or "").upper(),
                     "regione": rec.get("regione", ""),
