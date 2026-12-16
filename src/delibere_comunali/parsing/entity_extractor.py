@@ -92,26 +92,33 @@ def normalize_amount(amount_str: str) -> Optional[float]:
         
     # Handle currency symbols and special characters
     cleaned = cleaned.replace('€', '').replace('$', '').replace('£', '').strip()
-    
-    # Check if it's already a number-like string
+
+    # Extract numeric substring when surrounded by text (e.g. "12.345,67 euro", "importo di spesa: 500,00")
+    num_match = re.search(r'\d+(?:[.,]\d+)*', cleaned)
+    candidate = num_match.group(0) if num_match else cleaned
+
+    # Check if it's a number-like string
     try:
         # Handle different number formats
-        if ',' in cleaned and '.' in cleaned:
+        if ',' in candidate and '.' in candidate:
             # Format like "1.234,56" (European)
-            if cleaned.rindex(',') > cleaned.rindex('.'):
+            if candidate.rindex(',') > candidate.rindex('.'):
                 # Replace dots with nothing and comma with dot
-                cleaned = cleaned.replace('.', '').replace(',', '.')
+                candidate = candidate.replace('.', '').replace(',', '.')
             else:
                 # Format like "1,234.56" (US)
-                cleaned = cleaned.replace(',', '')
-        elif ',' in cleaned:
+                candidate = candidate.replace(',', '')
+        elif ',' in candidate:
             # Could be either "1234,56" or "1,234" - assume European format for amounts
-            if len(cleaned.split(',')[-1]) == 2:  # Two digits after comma
-                cleaned = cleaned.replace(',', '.')
+            if len(candidate.split(',')[-1]) == 2:  # Two digits after comma
+                candidate = candidate.replace(',', '.')
             else:  # More likely a separator: "1,234"
-                cleaned = cleaned.replace(',', '')
-                
-        return float(cleaned)
+                candidate = candidate.replace(',', '')
+        elif '.' in candidate and re.fullmatch(r'\d{1,3}(?:\.\d{3})+', candidate):
+            # Italian thousands separator without decimals (e.g. "1.000", "1.234.567")
+            candidate = candidate.replace('.', '')
+
+        return float(candidate)
     except ValueError:
         # If it contains letters, try to convert from words
         return lettere_to_numero(cleaned)
