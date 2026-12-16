@@ -16,6 +16,26 @@ from delibere_comunali.web.components import (
 # Configurazione della pagina
 st.set_page_config(page_title="Validazione Albo AI", layout="wide", page_icon="📊")
 
+# --- AUTENTICAZIONE (fail-closed) ---
+ALLOW_GUEST_MODE = os.getenv("ALLOW_GUEST_MODE", "").lower() == "true"
+try:
+    from delibere_comunali.web.auth import authenticate_user
+except (ImportError, RuntimeError) as e:
+    if ALLOW_GUEST_MODE:
+        def authenticate_user():
+            return True, "guest", "guest"
+    else:
+        st.error(
+            f"🔒 Modulo di autenticazione non disponibile ({e}). "
+            "Installa `bcrypt` (`pip install bcrypt`) oppure imposta `ALLOW_GUEST_MODE=true` "
+            "solo in ambienti locali di sviluppo."
+        )
+        st.stop()
+
+authenticated, user_name, user_role = authenticate_user()
+if not authenticated:
+    st.stop()
+
 @st.cache_data
 def get_available_enti():
     data_dir = Path("data")
@@ -49,7 +69,7 @@ st.markdown("Esplora i dati estratti con il framework olistico. Il sistema ora v
 
 enti = get_available_enti()
 if not enti:
-    st.error("Nessun dato trovato. Esegui prima `python run_pipeline.py --ente nome_ente`.")
+    st.error("Nessun dato trovato. Esegui prima `python run.py enterprise --ente nome_ente --workflow full`.")
     st.stop()
 
 st.sidebar.header("Impostazioni")

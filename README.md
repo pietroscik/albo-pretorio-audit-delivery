@@ -57,24 +57,23 @@ python run.py enterprise --ente sperone --workflow full
 # Esegui solo la fase di scraping
 python run.py enterprise --ente sperone --workflow scrape-only
 
-# Esegui solo la fas
-e di analisi
+# Esegui solo la fase di analisi
 python run.py enterprise --ente sperone --workflow analyze-only
 ```
 
 ### Comandi Docker (Se utilizzato il deployment Docker)
 ```bash
 # Esegui un workflow completo per un comune
-docker-compose exec app python run.py enterprise --ente sperone --workflow full
+docker compose exec scraper python run.py enterprise --ente sperone --workflow full
 
 # Esegui solo lo scraping
-docker-compose exec app python run.py enterprise --ente sperone --workflow scrape-only
+docker compose exec scraper python run.py enterprise --ente sperone --workflow scrape-only
 
 # Esegui solo l'analisi
-docker-compose exec app python run.py enterprise --ente sperone --workflow analyze-only
+docker compose exec scraper python run.py enterprise --ente sperone --workflow analyze-only
 
 # Accedi alla shell del container
-docker-compose exec app bash
+docker compose exec scraper bash
 ```
 
 ### Comandi Specifici
