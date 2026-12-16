@@ -106,16 +106,15 @@ load_dotenv(override=True)
 DEFAULT_EMBEDDING_MODELS = [
     os.environ.get("GOOGLE_EMBEDDING_MODEL", "").strip(),
     "local:sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
-    "text-embedding-004",
     "gemini-embedding-001",
+    "text-embedding-004",
 ]
 
 DEFAULT_LLM_MODELS = [
     os.environ.get("GOOGLE_LLM_MODEL", "").strip(),
-    "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-1.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3.1-flash-lite",
 ]
 
 MODEL_PROFILES = {
