@@ -602,13 +602,145 @@ def main():
         sys.exit(1)
 
 
+@cli.command(name="ingest-l0")
+@click.option("--db", default="data/territorial.db", help="Percorso DB SQLite territoriale.")
+@click.option("--mapping", default="mappatura_comuni_integrata.csv", help="CSV anagrafica comuni.")
+@click.option("--provincia", default=None, help="Filtra per sigla provincia (es. AV).")
+@click.option("--regione", default=None, help="Filtra per regione (es. Campania).")
+@click.option("--limit", default=None, type=int, help="Numero massimo di comuni da processare.")
+@click.option("--max-concurrency", default=50, type=int, help="Comuni in parallelo.")
+@click.option("--delay-per-domain", default=1.0, type=float, help="Delay (s) per singolo dominio.")
+def ingest_l0(db: str, mapping: str, provincia: str, regione: str, limit: int, max_concurrency: int, delay_per_domain: float):
+    """
+    Ingestion territoriale v2 Livello 0: raccoglie in parallelo solo i metadati
+    e applica il Triage (L0_SKIP / L1_NATIVE / L2_PRIORITY) senza scaricare PDF.
+    """
+    from delibere_comunali.ingestion import ComuneTarget, Level0Harvester, TerritorialStore
+
+    store = TerritorialStore(db_path=db)
+    mapping_path = Path(mapping)
+    if mapping_path.exists():
+        loaded = store.upsert_comuni_from_csv(mapping_path)
+        click.echo(f"Anagrafica caricata: {loaded} comuni.")
+
+    rows = store.get_comuni_targets(
+        provincia=provincia, regione=regione, only_with_url=True, limit=limit
+    )
+    targets = [ComuneTarget.from_row(r) for r in rows]
+    if not targets:
+        click.echo("Nessun comune con URL albo mappato per il filtro selezionato.")
+        return
+
+    scope = f"prov={provincia or '*'},reg={regione or '*'}"
+    harvester = Level0Harvester(
+        store=store,
+        max_concurrency=max_concurrency,
+        delay_per_domain=delay_per_domain,
+    )
+    res = asyncio.run(harvester.harvest_targets(targets, scope=scope))
+    click.echo(
+        f"Run {res.run_id} completato in {res.duration_sec}s | "
+        f"Comuni OK: {res.comuni_ok}/{res.comuni_total} | "
+        f"Atti visti: {res.atti_seen} (nuovi: {res.atti_new}) | "
+        f"Coda L1: {res.atti_l1_queued}, L2 priorità: {res.atti_l2_queued}"
+    )
+
+
+@cli.command(name="territorial-status")
+@click.option("--db", default="data/territorial.db", help="Percorso DB SQLite territoriale.")
+@click.option("--provincia", default=None, help="Filtra per sigla provincia (es. AV).")
+@click.option("--regione", default=None, help="Filtra per regione (es. Campania).")
+def territorial_status(db: str, provincia: str, regione: str):
+    """
+    Mostra i KPI territoriali aggregati dallo store v2 (copertura comuni, atti, riduzione PDF).
+    """
+    import json
+    from delibere_comunali.ingestion import TerritorialStore
+
+    store = TerritorialStore(db_path=db)
+    summary = store.get_territorial_summary(provincia=provincia, regione=regione)
+    click.echo(json.dumps(summary, indent=2, ensure_ascii=False))
+
+
+@cli.command(name="ingest-l1")
+@click.option("--db", default="data/territorial.db", help="Percorso DB SQLite territoriale.")
+@click.option("--provincia", default=None, help="Filtra per sigla provincia (es. AV).")
+@click.option("--limit", default=100, type=int, help="Numero massimo di atti da processare.")
+@click.option("--max-concurrency", default=20, type=int, help="Download PDF in parallelo.")
+@click.option("--delay-per-domain", default=1.0, type=float, help="Delay (s) per singolo dominio.")
+@click.option("--min-triage", default=1, type=int, help="Livello minimo di triage (1=L1, 2=solo L2).")
+def ingest_l1(db: str, provincia: str, limit: int, max_concurrency: int, delay_per_domain: float, min_triage: int):
+    """
+    Ingestion territoriale v2 Livello 1: scarica selettivamente i PDF in coda (L1/L2),
+    estrae testo nativo e entità, e accoda a L2 OCR solo gli atti scansionati ad alta priorità.
+    """
+    from delibere_comunali.ingestion import Level1Worker, TerritorialStore
+
+    store = TerritorialStore(db_path=db)
+    worker = Level1Worker(
+        store=store,
+        max_concurrency=max_concurrency,
+        delay_per_domain=delay_per_domain,
+    )
+    res = asyncio.run(
+        worker.process_queue(provincia=provincia, limit=limit, min_triage_level=min_triage)
+    )
+    click.echo(
+        f"Livello 1 completato in {res.duration_sec}s | "
+        f"Processati: {res.processed} | Parsati L1: {res.parsed_l1} (dedup: {res.dedup_hits}) | "
+        f"Escalati L2 OCR: {res.escalated_l2_ocr} | Scan bassa prio saltati: {res.skipped_low_prio_scan} | "
+        f"Errori: {res.failed}"
+    )
+
+
+@cli.command(name="territorial-audit")
+@click.option("--db", default="data/territorial.db", help="Percorso DB SQLite territoriale.")
+@click.option("--provincia", default=None, help="Filtra per sigla provincia (es. AV).")
+@click.option("--regione", default=None, help="Filtra per regione (es. Campania).")
+@click.option("--threshold", default=40000.0, type=float, help="Soglia sotto-soglia territoriale (€).")
+@click.option("--out", default=None, help="File JSON di output opzionale (include grafo federato).")
+def territorial_audit(db: str, provincia: str, regione: str, threshold: float, out: str):
+    """
+    Esegue l'audit cross-ente per il Regolatore (concentrazione fornitori, smurfing
+    territoriale, anomalie IBAN/CIG) e costruisce il Knowledge Graph federato.
+    """
+    import json
+    from delibere_comunali.ingestion import (
+        TerritorialStore,
+        build_federated_knowledge_graph,
+        run_territorial_audit,
+    )
+
+    store = TerritorialStore(db_path=db)
+    report = run_territorial_audit(
+        store,
+        provincia=provincia,
+        regione=regione,
+        sotto_soglia_threshold=threshold,
+    )
+    graph = build_federated_knowledge_graph(store, provincia=provincia, regione=regione)
+    payload = {**report, "federated_graph_stats": graph["stats"]}
+
+    if out:
+        out_path = Path(out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps({**report, "federated_graph": graph}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        click.echo(f"Report territoriale salvato in: {out_path}")
+    else:
+        click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
 if __name__ == "__main__":
     # Se viene eseguito direttamente con argomenti, usa il sistema legacy
     if len(sys.argv) > 1 and sys.argv[1] not in ['-h', '--help']:
         # Check if the command is one of the Click commands
         click_commands = ['enterprise', 'audit', 'build-kg', 'post-process-classification', 
                          'analyze-topology', 'supervised-training', 'metrics-exporter', 
-                         'gdpr-delete', 'privacy-report', 'control-room', 'dashboard', 'ui']
+                         'gdpr-delete', 'privacy-report', 'control-room', 'dashboard', 'ui',
+                         'ingest-l0', 'ingest-l1', 'territorial-status', 'territorial-audit']
         if sys.argv[1] in click_commands:
             cli()
         else:
