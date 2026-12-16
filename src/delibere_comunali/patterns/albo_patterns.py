@@ -5,7 +5,7 @@ Pattern specifici per ogni tipologia di documento, estratti da 394 documenti rea
 """
 
 import re
-from typing import Dict, List, Pattern
+from typing import Dict, List, Optional, Pattern
 
 # ============================================================================
 # PATTERN BASE (Già forniti)
@@ -24,9 +24,19 @@ ACCOUNTING_PATTERNS: List[Pattern] = [
 # REGEX PATTERN PER ENTITY EXTRACTION (usati da entity_extractor.py)
 # ============================================================================
 
-# Regex per CIG e CUP (Migliorate per intercettare C.I.G., spaziature, ecc.)
-RX_CIG = re.compile(r'\bC\.?I\.?G\.?(?:\s*(?:n\.|numero|codice)?\s*[:\-]?\s*)([A-Z0-9]{10})\b', re.IGNORECASE)
-RX_CUP = re.compile(r'\bC\.?U\.?P\.?(?:\s*(?:n\.|numero|codice)?\s*[:\-]?\s*)([A-Z0-9]{15})\b', re.IGNORECASE)
+# Regex per CIG e CUP (richiede almeno una cifra per evitare falsi positivi come 'ATTRIBUITO')
+RX_CIG = re.compile(r'\bC\.?I\.?G\.?(?:\s*(?:n\.|numero|codice)?\s*[:\-]?\s*)((?=[A-Z0-9]*\d)[A-Z0-9]{10})\b', re.IGNORECASE)
+RX_CUP = re.compile(r'\bC\.?U\.?P\.?(?:\s*(?:n\.|numero|codice)?\s*[:\-]?\s*)((?=[A-Z0-9]*\d)[A-Z0-9]{15})\b', re.IGNORECASE)
+
+# Regex per Partita IVA (11 cifre) e Codice Fiscale italiano (16 caratteri alfanumerici o 11 cifre enti/società)
+RX_PIVA = re.compile(
+    r'\b(?:P\.?\s*I\.?V\.?A\.?|Partita\s+IVA|P\.?\s*I\.?)\s*(?:n\.|numero)?\s*[:\-]?\s*(?:IT)?(\d{11})\b',
+    re.IGNORECASE,
+)
+RX_CF = re.compile(
+    r'\b(?:C\.?\s*F\.?|Cod\.?\s*Fisc\.?|Codice\s+Fiscale)\s*(?:n\.|numero)?\s*[:\-]?\s*([A-Z]{6}\d{2}[A-Z]\d{2}[A-Z]\d{3}[A-Z]|\d{11})\b',
+    re.IGNORECASE,
+)
 
 # Regex per dati specifici dell'atto
 RX_OGGETTO = re.compile(r'OGGETTO:\s*(.+?)(?=\s+(?:Registro\s+Generale\b|L[\'’\s]anno\b|CIG\s*[:\-]|CUP\s*[:\-]|Premess[oa]\b|Vist[oi]\s*(?::|il\b|la\b|i\b|le\b|che\b|l[\'’])|Considerat[oa]\b|Richiamat[oi]\b|Rilevat[oa]\b|Attes[oa]\b|Acquisit[oa]\b|Dato\s+atto\b|Preso\s+atto\b|DELIBERA\b|DETERMINA\b|ORDINA\b|IL\s+RESPONSABILE\b|IL\s+SINDACO\b|LA\s+GIUNTA\b|IL\s+CONSIGLIO\b|PARERE\b)|$)', re.IGNORECASE | re.MULTILINE)
@@ -919,3 +929,68 @@ if __name__ == '__main__':
     print(f"Pattern Avvisi: {len(AVVISO_PATTERNS)}")
     print(f"Pattern Bandi: {len(BANDO_PATTERNS)}")
     print(f"Pattern Trasversali: {len(TRANSVERSAL_PATTERNS)}")
+
+
+# ============================================================================
+# VALIDATORI DETERMINISTICI (P.IVA italiana, IBAN ISO 13616 MOD-97, CF)
+# ============================================================================
+
+def is_valid_italian_piva(piva: str) -> bool:
+    """Verifica il checksum ufficiale (algoritmo Luhn italiano) di una P.IVA a 11 cifre."""
+    s = re.sub(r"\D", "", str(piva or ""))
+    if len(s) != 11 or s == "00000000000":
+        return False
+    total = 0
+    for idx, ch in enumerate(s[:10]):
+        digit = int(ch)
+        if idx % 2 == 0:  # posizione dispari 1-indexed
+            total += digit
+        else:             # posizione pari 1-indexed
+            doubled = digit * 2
+            total += doubled - 9 if doubled > 9 else doubled
+    check_digit = (10 - (total % 10)) % 10
+    return check_digit == int(s[10])
+
+
+def is_valid_iban(iban: str) -> bool:
+    """Verifica il checksum ISO 13616 (MOD-97) di un IBAN (es. IT 27 caratteri)."""
+    cleaned = re.sub(r"\s+", "", str(iban or "")).upper()
+    if len(cleaned) < 15 or len(cleaned) > 34 or not cleaned.isalnum():
+        return False
+    if cleaned.startswith("IT") and len(cleaned) != 27:
+        return False
+    rearranged = cleaned[4:] + cleaned[:4]
+    numeric = "".join(str(ord(ch) - 55) if ch.isalpha() else ch for ch in rearranged)
+    return int(numeric) % 97 == 1
+
+
+def extract_valid_piva(text: str, exclude_pivas: Optional[set] = None) -> str:
+    """Estrae la prima Partita IVA italiana valida (checksum verificato) dal testo."""
+    excluded = exclude_pivas or set()
+    for m in RX_PIVA.finditer(text or ""):
+        cand = m.group(1)
+        if cand not in excluded and is_valid_italian_piva(cand):
+            return cand
+    return ""
+
+
+def extract_valid_cf(text: str, exclude_cfs: Optional[set] = None) -> str:
+    """Estrae il primo Codice Fiscale (16 char o 11 cifre valide) dal testo."""
+    excluded = exclude_cfs or set()
+    for m in RX_CF.finditer(text or ""):
+        cand = m.group(1).upper()
+        if cand in excluded:
+            continue
+        if len(cand) == 11 and not is_valid_italian_piva(cand):
+            continue
+        return cand
+    return ""
+
+
+def extract_valid_iban(text: str) -> str:
+    """Estrae il primo IBAN con checksum ISO 13616 (MOD-97) valido dal testo."""
+    for m in RX_IBAN.finditer(text or ""):
+        cand = re.sub(r"\s+", "", m.group(0)).upper()
+        if is_valid_iban(cand):
+            return cand
+    return ""

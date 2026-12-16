@@ -40,12 +40,15 @@ def run_territorial_audit(
 
     for r in rows:
         benef = (r.get("beneficiario_norm") or "").strip()
+        piva = (r.get("piva") or "").strip()
         iban = (r.get("iban") or "").strip()
         cig = (r.get("cig") or "").strip()
         importo = r.get("importo_max")
 
-        if benef:
-            by_benef[benef].append(r)
+        # Chiave deterministica cross-ente: preferisci P.IVA se presente, altrimenti beneficiario_norm
+        supplier_key = f"PIVA:{piva}" if piva else benef
+        if supplier_key:
+            by_benef[supplier_key].append(r)
         if iban:
             by_iban[iban].append(r)
 
@@ -68,6 +71,7 @@ def run_territorial_audit(
                     "codice_istat": r.get("codice_istat", ""),
                     "importo_max": float(importo),
                     "beneficiario": benef,
+                    "piva": piva,
                     "oggetto": (r.get("oggetto") or "")[:160],
                 }
             )
@@ -76,7 +80,7 @@ def run_territorial_audit(
     cross_entity_suppliers: List[Dict[str, Any]] = []
     cross_entity_smurfing: List[Dict[str, Any]] = []
 
-    for benef, items in by_benef.items():
+    for supplier_key, items in by_benef.items():
         comuni_set = sorted({i.get("nome_comune") or i.get("codice_istat", "") for i in items})
         if len(comuni_set) < min_comuni_concentration:
             continue
@@ -84,9 +88,15 @@ def run_territorial_audit(
         amounts = [float(i["importo_max"]) for i in items if i.get("importo_max") is not None]
         total_spend = round(sum(amounts), 2)
         max_single = max(amounts) if amounts else 0.0
+        piva_val = supplier_key[5:] if supplier_key.startswith("PIVA:") else ""
+        names = sorted({(i.get("beneficiario_norm") or "").strip() for i in items if (i.get("beneficiario_norm") or "").strip()})
+        display_benef = names[0] if names else supplier_key
 
         entry = {
-            "beneficiario_norm": benef,
+            "supplier_key": supplier_key,
+            "piva": piva_val,
+            "beneficiario_norm": display_benef,
+            "denominazioni_osservate": names,
             "comuni_count": len(comuni_set),
             "comuni": comuni_set,
             "atti_count": len(items),
@@ -145,7 +155,7 @@ def build_federated_knowledge_graph(
 ) -> Dict[str, Any]:
     """
     Costruisce il Knowledge Graph territoriale federato unificando entità condivise
-    (Beneficiari, IBAN, CIG) tra tutti i comuni dell'ambito selezionato.
+    (P.IVA, Beneficiari, IBAN, CIG) tra tutti i comuni dell'ambito selezionato.
 
     Restituisce una rappresentazione JSON-ready (`nodes`, `edges`, `stats`)
     senza dipendere obbligatoriamente da librerie grafiche esterne.
@@ -190,6 +200,13 @@ def build_federated_knowledge_graph(
                 }
             )
 
+        piva = (r.get("piva") or "").strip()
+        if piva:
+            piva_id = f"piva:{piva}"
+            if piva_id not in nodes:
+                nodes[piva_id] = {"id": piva_id, "type": "P_IVA", "label": piva}
+            edges.append({"source": atto_id, "target": piva_id, "relation": "IDENTIFICA_PIVA"})
+
         iban = (r.get("iban") or "").strip()
         if iban:
             iban_id = f"iban:{iban}"
@@ -213,5 +230,6 @@ def build_federated_knowledge_graph(
             "edge_count": len(edges),
             "comuni_count": sum(1 for n in nodes.values() if n["type"] == "Comune"),
             "beneficiari_count": sum(1 for n in nodes.values() if n["type"] == "Beneficiario"),
+            "piva_count": sum(1 for n in nodes.values() if n["type"] == "P_IVA"),
         },
     }
