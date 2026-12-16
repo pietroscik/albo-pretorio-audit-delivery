@@ -17,10 +17,10 @@ except ImportError:
 
 from .base_adapter import BaseAdapter
 from bs4 import BeautifulSoup
+import requests
 import urllib.parse as up
 
 from ..models import AlboItem
-from ..utils import looks_like_attachment, url_doc_name
 from ..utils import looks_like_attachment, url_doc_name
 
 

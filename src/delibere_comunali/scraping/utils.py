@@ -5,9 +5,12 @@ import time
 import urllib.parse as up
 from datetime import date, datetime
 from pathlib import Path
-from typing import Optional, List
+from typing import TYPE_CHECKING, Optional, List
 
 from urllib.robotparser import RobotFileParser
+
+if TYPE_CHECKING:
+    from delibere_comunali.scraping.models import AlboItem
 
 from delibere_comunali.utils.comuni_anagrafica import carica_mappatura_esistente
 import pandas as pd

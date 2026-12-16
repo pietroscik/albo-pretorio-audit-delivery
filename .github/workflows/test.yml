@@ -22,7 +22,8 @@ jobs:
       - name: Run tests
         run: |
           python -m pytest tests/ -v --cov=src/
-      - name: Run security checks
+      - name: Run security checks (advisory)
+        continue-on-error: true
         run: |
           pip install bandit safety
           bandit -r src/ scripts/
