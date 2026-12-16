@@ -208,7 +208,7 @@ def write_markdown(path, base, features, allegati, metadati, issues, tables, out
 
 def main():
     ap = argparse.ArgumentParser(description="Genera statistiche, anomalie e piano di ottimizzazione del corpus albo.")
-    ap.add_argument("--base", default="./albo_download", help="Cartella con gli output di analyze_albo.py")
+    ap.add_argument("--base", default="data/avella/albo_download", help="Cartella con gli output di analyze_albo.py")
     args = ap.parse_args()
 
     base = Path(args.base)

@@ -254,7 +254,7 @@ def save_detailed_comparison(original_df, modified_df, output_dir):
 
 def main():
     parser = argparse.ArgumentParser(description="Analizza le statistiche di classificazione prima e dopo l'applicazione delle regole avanzate")
-    parser.add_argument("--base", default="albo_download", help="Directory base contenente i file CSV")
+    parser.add_argument("--base", default="data/avella/albo_download", help="Directory base contenente i file CSV")
     parser.add_argument("--output", default="report/stats_analysis", help="Directory per i file di output")
     
     args = parser.parse_args()

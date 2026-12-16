@@ -1,0 +1,7 @@
+{
+  "admin": {
+    "password": "<BCRYPT_HASH_GENERATO_DA_scripts/create_admin_user.py>",
+    "role": "admin",
+    "created_at": "2026-01-01T00:00:00"
+  }
+}

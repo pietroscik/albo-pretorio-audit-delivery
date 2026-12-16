@@ -29,7 +29,7 @@ def validate_file(path: Path, required_cols):
 
 def main():
     ap = argparse.ArgumentParser(description="Valida gli output prodotti da analyze_albo.py")
-    ap.add_argument("--base", default="./albo_download", help="Cartella output della pipeline")
+    ap.add_argument("--base", default="data/avella/albo_download", help="Cartella output della pipeline")
     ap.add_argument(
         "--max-unknown-doc-type-pct",
         type=float,

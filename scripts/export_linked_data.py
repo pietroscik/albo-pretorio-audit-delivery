@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 
 def main():
     parser = argparse.ArgumentParser(description="Esportazione Dati Albo in formato Linked Open Data (JSON-LD) secondo ontologie AGID.")
-    parser.add_argument("--base", default="albo_download", help="Cartella base dei dati.")
+    parser.add_argument("--base", default="data/avella/albo_download", help="Cartella base dei dati.")
     args = parser.parse_args()
 
     base = Path(args.base)

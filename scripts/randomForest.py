@@ -228,7 +228,7 @@ def enhance_model_with_resolved_data(df, base_path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base", default="albo_download", help="Percorso base dei dati")
+    parser.add_argument("--base", default="data/avella/albo_download", help="Percorso base dei dati")
     args = parser.parse_args()
 
     # 1. Caricamento del dataset
