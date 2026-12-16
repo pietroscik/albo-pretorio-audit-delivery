@@ -1,0 +1,285 @@
+"""
+Worker selettivo Livello 1 (download PDF + estrazione testo nativo + entità)
+e accodamento mirato Livello 2 (OCR solo su atti scansionati ad alta priorità).
+
+Caratteristiche per scalabilità territoriale:
+- Processa SOLO gli atti passati dal Triage (`queued_l1` / `queued_l2`), ignorando
+  completamente gli atti `L0_SKIP`.
+- Deduplica binaria tramite SHA-256 (`find_extraction_by_sha256`): allegati identici
+  pubblicati su più atti/enti non vengono mai ri-parsati.
+- Estrazione testo nativo veloce con `pypdfium2` (~10 ms/PDF). Se il PDF è scansionato
+  (testo < `min_native_chars`), scala a `queued_l2` SOLO se `triage_level == L2_PRIORITY`,
+  altrimenti marca `needs_ocr_low_prio` per non bruciare CPU su atti a basso rischio.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import time
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+from delibere_comunali.ingestion.level0_harvester import PerDomainRateLimiter
+from delibere_comunali.ingestion.territorial_store import TerritorialStore
+from delibere_comunali.ingestion.triage import TriageLevel
+from delibere_comunali.patterns.albo_patterns import (
+    RX_BENEF,
+    RX_CIG,
+    RX_CUP,
+    RX_IBAN,
+    extract_importi,
+)
+
+logger = logging.getLogger(__name__)
+
+AsyncBytesFetcher = Callable[[str], Awaitable[bytes]]
+NativeTextExtractor = Callable[[bytes], str]
+
+
+@dataclass
+class Level1BatchResult:
+    processed: int = 0
+    parsed_l1: int = 0
+    dedup_hits: int = 0
+    escalated_l2_ocr: int = 0
+    skipped_low_prio_scan: int = 0
+    failed: int = 0
+    duration_sec: float = 0.0
+    errors: Dict[str, str] = field(default_factory=dict)
+
+
+def normalize_beneficiario(nome: str) -> str:
+    """Normalizza la denominazione del beneficiario per il matching cross-ente."""
+    if not isinstance(nome, str) or not nome.strip():
+        return ""
+    s = nome.upper().strip()
+    stopwords = [
+        r"\bDITTA\b",
+        r"\bIMPRESA\b",
+        r"\bSOCIET[AÀ]\b",
+        r"\bS\.?R\.?L\.?S?\b",
+        r"\bS\.?P\.?A\.?\b",
+        r"\bS\.?N\.?C\.?\b",
+        r"\bS\.?A\.?S\.?\b",
+    ]
+    for sw in stopwords:
+        s = re.sub(sw, "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[^\w\s]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def extract_structured_entities_fast(text: str, doc_type: str = "") -> Dict[str, Any]:
+    """Estrae rapidamente CIG, CUP, IBAN, beneficiario e importi dal testo nativo."""
+    m_cig = RX_CIG.search(text)
+    m_cup = RX_CUP.search(text)
+    m_iban = RX_IBAN.search(text)
+
+    benef_raw = ""
+    for rx in RX_BENEF:
+        m_b = rx.search(text)
+        if m_b:
+            cand = m_b.group(1).strip(" :;-|")
+            if 2 < len(cand) < 150:
+                benef_raw = cand
+                break
+
+    importi = extract_importi(text, doc_type or "unknown")
+    importo_max = max(importi) if importi else None
+
+    return {
+        "cig": m_cig.group(1).upper() if m_cig else "",
+        "cup": m_cup.group(1).upper() if m_cup else "",
+        "iban": re.sub(r"\s+", "", m_iban.group(0)).upper() if m_iban else "",
+        "beneficiario_norm": normalize_beneficiario(benef_raw),
+        "importi": importi,
+        "importo_max": importo_max,
+    }
+
+
+def _default_native_pdf_text(pdf_bytes: bytes) -> str:
+    """Estrae testo nativo da PDF in memoria usando `pypdfium2` (senza OCR)."""
+    try:
+        import pypdfium2 as pdfium
+
+        doc = pdfium.PdfDocument(pdf_bytes)
+        parts: List[str] = []
+        for idx in range(len(doc)):
+            page = doc[idx]
+            textpage = page.get_textpage()
+            parts.append(textpage.get_text_range() or "")
+            textpage.close()
+            page.close()
+        doc.close()
+        return "\n".join(parts).strip()
+    except ImportError:
+        return ""
+    except Exception as exc:
+        logger.debug("Estrazione testo nativo fallita: %s", exc)
+        return ""
+
+
+async def _default_bytes_fetch(url: str, timeout: float = 25.0) -> bytes:
+    headers = {"User-Agent": "AlboPretorioRegTechBot/2.0"}
+    try:
+        import aiohttp
+
+        client_timeout = aiohttp.ClientTimeout(total=timeout)
+        async with aiohttp.ClientSession(timeout=client_timeout, headers=headers) as session:
+            async with session.get(url) as resp:
+                resp.raise_for_status()
+                return await resp.read()
+    except ImportError:
+        def _sync_get() -> bytes:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+
+        return await asyncio.to_thread(_sync_get)
+
+
+def _select_pdf_url(atto_row: Dict[str, Any]) -> str:
+    allegati_raw = atto_row.get("allegati_json") or "[]"
+    try:
+        allegati = json.loads(allegati_raw) if isinstance(allegati_raw, str) else list(allegati_raw)
+    except Exception:
+        allegati = []
+    for url in allegati:
+        if isinstance(url, str) and url.strip():
+            return url.strip()
+    return str(atto_row.get("dettaglio_url") or "").strip()
+
+
+class Level1Worker:
+    """Worker asincrono per download selettivo PDF ed estrazione testo nativo (Livello 1)."""
+
+    def __init__(
+        self,
+        store: TerritorialStore,
+        max_concurrency: int = 20,
+        delay_per_domain: float = 1.0,
+        min_native_chars: int = 80,
+        fetcher: Optional[AsyncBytesFetcher] = None,
+        text_extractor: Optional[NativeTextExtractor] = None,
+    ) -> None:
+        self.store = store
+        self.max_concurrency = max(1, int(max_concurrency))
+        self.rate_limiter = PerDomainRateLimiter(delay_per_domain=delay_per_domain)
+        self.min_native_chars = int(min_native_chars)
+        self.fetcher = fetcher
+        self.text_extractor = text_extractor or _default_native_pdf_text
+
+    async def _download(self, url: str) -> bytes:
+        await self.rate_limiter.acquire(url)
+        if self.fetcher is not None:
+            return await self.fetcher(url)
+        return await _default_bytes_fetch(url)
+
+    async def _process_one(
+        self,
+        atto: Dict[str, Any],
+        semaphore: asyncio.Semaphore,
+    ) -> Dict[str, Any]:
+        uid = atto["atto_uid"]
+        url = _select_pdf_url(atto)
+        if not url:
+            self.store.update_ingestion_status(uid, "no_pdf_url")
+            return {"outcome": "failed", "uid": uid, "error": "URL allegato mancante"}
+
+        async with semaphore:
+            try:
+                pdf_bytes = await self._download(url)
+                sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+
+                # Deduplica binaria globale: riusa entità se PDF identico già processato
+                cached = self.store.find_extraction_by_sha256(sha256)
+                if cached is not None:
+                    reused = {
+                        "atto_uid": uid,
+                        "codice_istat": atto.get("codice_istat", ""),
+                        "nome_comune": atto.get("nome_comune", ""),
+                        "provincia": atto.get("provincia", ""),
+                        "regione": atto.get("regione", ""),
+                        "pdf_sha256": sha256,
+                        "text_source": cached.get("text_source", "native_pdf"),
+                        "text_len": cached.get("text_len", 0),
+                        "cig": cached.get("cig", ""),
+                        "cup": cached.get("cup", ""),
+                        "iban": cached.get("iban", ""),
+                        "beneficiario_norm": cached.get("beneficiario_norm", ""),
+                        "importo_max": cached.get("importo_max"),
+                        "importi": cached.get("importi_json", "[]"),
+                    }
+                    self.store.save_extraction_result(reused, new_status="parsed_l1")
+                    return {"outcome": "dedup", "uid": uid}
+
+                text = await asyncio.to_thread(self.text_extractor, pdf_bytes)
+                if len(text.strip()) < self.min_native_chars:
+                    # PDF scansionato: scala a L2 OCR solo se ad alta priorità regolatore
+                    triage_level = int(atto.get("triage_level", 1))
+                    if triage_level >= int(TriageLevel.L2_PRIORITY):
+                        self.store.update_ingestion_status(uid, "queued_l2_ocr")
+                        return {"outcome": "escalated_l2", "uid": uid}
+                    self.store.update_ingestion_status(uid, "needs_ocr_low_prio")
+                    return {"outcome": "low_prio_scan", "uid": uid}
+
+                entities = extract_structured_entities_fast(
+                    text, doc_type=atto.get("tipologia", "")
+                )
+                self.store.save_extraction_result(
+                    {
+                        "atto_uid": uid,
+                        "codice_istat": atto.get("codice_istat", ""),
+                        "nome_comune": atto.get("nome_comune", ""),
+                        "provincia": atto.get("provincia", ""),
+                        "regione": atto.get("regione", ""),
+                        "pdf_sha256": sha256,
+                        "text_source": "native_pdf",
+                        "text_len": len(text),
+                        **entities,
+                    },
+                    new_status="parsed_l1",
+                )
+                return {"outcome": "parsed_l1", "uid": uid}
+            except Exception as exc:
+                self.store.update_ingestion_status(uid, "error_l1")
+                return {"outcome": "failed", "uid": uid, "error": str(exc)}
+
+    async def process_queue(
+        self,
+        provincia: Optional[str] = None,
+        limit: int = 100,
+        min_triage_level: int = 1,
+    ) -> Level1BatchResult:
+        t0 = time.monotonic()
+        queued = self.store.get_queued_atti(
+            min_triage_level=min_triage_level,
+            provincia=provincia,
+            limit=limit,
+        )
+        semaphore = asyncio.Semaphore(self.max_concurrency)
+        outcomes = await asyncio.gather(*(self._process_one(a, semaphore) for a in queued))
+
+        res = Level1BatchResult(processed=len(queued))
+        for out in outcomes:
+            kind = out["outcome"]
+            if kind == "parsed_l1":
+                res.parsed_l1 += 1
+            elif kind == "dedup":
+                res.parsed_l1 += 1
+                res.dedup_hits += 1
+            elif kind == "escalated_l2":
+                res.escalated_l2_ocr += 1
+            elif kind == "low_prio_scan":
+                res.skipped_low_prio_scan += 1
+            else:
+                res.failed += 1
+                res.errors[out["uid"]] = out.get("error", "unknown")
+
+        res.duration_sec = round(time.monotonic() - t0, 3)
+        return res

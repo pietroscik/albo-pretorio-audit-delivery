@@ -1,0 +1,206 @@
+"""
+Motore di Audit Territoriale Cross-Ente & Knowledge Graph Federato (Milestone 3).
+
+Progettato specificamente per il Regolatore (ANAC, Corte dei Conti, Osservatori
+Regionali/Provinciali, Prefetture): supera l'analisi "a silos" del singolo Comune
+individuando pattern anomali che emergono solo incrociando più enti sullo stesso territorio:
+1. Concentrazione fornitori multi-comune (stesso beneficiario su >= N comuni).
+2. Frazionamento territoriale / sotto-soglia cross-ente (singoli atti < soglia,
+   ma spesa cumulata sul territorio > soglia).
+3. Anomalie IBAN / CIG (stesso IBAN su beneficiari diversi tra enti; atti ad alto
+   importo privi di CIG).
+4. Knowledge Graph Federato (`Comune` -> `Atto` -> `Beneficiario` / `IBAN` / `CIG`).
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any, Dict, List, Optional
+
+from delibere_comunali.ingestion.territorial_store import TerritorialStore
+
+
+def run_territorial_audit(
+    store: TerritorialStore,
+    provincia: Optional[str] = None,
+    regione: Optional[str] = None,
+    sotto_soglia_threshold: float = 40000.0,
+    min_comuni_concentration: int = 2,
+    missing_cig_threshold: float = 5000.0,
+) -> Dict[str, Any]:
+    """
+    Esegue l'audit cross-ente su tutti gli atti estratti nell'ambito territoriale.
+    """
+    summary = store.get_territorial_summary(provincia=provincia, regione=regione)
+    rows = store.get_extracted_atti(provincia=provincia, regione=regione)
+
+    by_benef: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    by_iban: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    missing_cig_alerts: List[Dict[str, Any]] = []
+
+    for r in rows:
+        benef = (r.get("beneficiario_norm") or "").strip()
+        iban = (r.get("iban") or "").strip()
+        cig = (r.get("cig") or "").strip()
+        importo = r.get("importo_max")
+
+        if benef:
+            by_benef[benef].append(r)
+        if iban:
+            by_iban[iban].append(r)
+
+        if importo is not None and float(importo) >= missing_cig_threshold and not cig:
+            missing_cig_alerts.append(
+                {
+                    "atto_uid": r["atto_uid"],
+                    "comune": r.get("nome_comune", ""),
+                    "codice_istat": r.get("codice_istat", ""),
+                    "importo_max": float(importo),
+                    "beneficiario": benef,
+                    "oggetto": (r.get("oggetto") or "")[:160],
+                }
+            )
+
+    # 1. Concentrazione fornitori multi-comune & 2. Smurfing / sotto-soglia territoriale
+    cross_entity_suppliers: List[Dict[str, Any]] = []
+    cross_entity_smurfing: List[Dict[str, Any]] = []
+
+    for benef, items in by_benef.items():
+        comuni_set = sorted({i.get("nome_comune") or i.get("codice_istat", "") for i in items})
+        if len(comuni_set) < min_comuni_concentration:
+            continue
+
+        amounts = [float(i["importo_max"]) for i in items if i.get("importo_max") is not None]
+        total_spend = round(sum(amounts), 2)
+        max_single = max(amounts) if amounts else 0.0
+
+        entry = {
+            "beneficiario_norm": benef,
+            "comuni_count": len(comuni_set),
+            "comuni": comuni_set,
+            "atti_count": len(items),
+            "total_spend": total_spend,
+            "max_single_amount": round(max_single, 2),
+        }
+        cross_entity_suppliers.append(entry)
+
+        # Sotto-soglia cross-ente: ogni singolo atto è sotto soglia, ma il totale territoriale la supera
+        if amounts and max_single < sotto_soglia_threshold and total_spend >= sotto_soglia_threshold:
+            cross_entity_smurfing.append(
+                {
+                    **entry,
+                    "threshold": sotto_soglia_threshold,
+                    "reason": (
+                        f"Singoli affidamenti <= €{max_single:,.2f} (< €{sotto_soglia_threshold:,.0f}), "
+                        f"ma cumulato territoriale su {len(comuni_set)} comuni = €{total_spend:,.2f}"
+                    ),
+                }
+            )
+
+    cross_entity_suppliers.sort(key=lambda x: (x["comuni_count"], x["total_spend"]), reverse=True)
+    cross_entity_smurfing.sort(key=lambda x: x["total_spend"], reverse=True)
+
+    # 3. IBAN condiviso tra denominazioni beneficiarie diverse
+    shared_iban_alerts: List[Dict[str, Any]] = []
+    for iban, items in by_iban.items():
+        distinct_benef = sorted({(i.get("beneficiario_norm") or "").strip() for i in items if (i.get("beneficiario_norm") or "").strip()})
+        comuni_set = sorted({i.get("nome_comune") or i.get("codice_istat", "") for i in items})
+        if len(distinct_benef) >= 2:
+            shared_iban_alerts.append(
+                {
+                    "iban": iban,
+                    "beneficiari_distinti": distinct_benef,
+                    "comuni": comuni_set,
+                    "atti_count": len(items),
+                }
+            )
+
+    return {
+        "territorial_summary": summary,
+        "extracted_atti_analyzed": len(rows),
+        "cross_entity_suppliers": cross_entity_suppliers,
+        "cross_entity_smurfing_alerts": cross_entity_smurfing,
+        "shared_iban_alerts": shared_iban_alerts,
+        "missing_cig_alerts": sorted(
+            missing_cig_alerts, key=lambda x: x["importo_max"], reverse=True
+        ),
+    }
+
+
+def build_federated_knowledge_graph(
+    store: TerritorialStore,
+    provincia: Optional[str] = None,
+    regione: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Costruisce il Knowledge Graph territoriale federato unificando entità condivise
+    (Beneficiari, IBAN, CIG) tra tutti i comuni dell'ambito selezionato.
+
+    Restituisce una rappresentazione JSON-ready (`nodes`, `edges`, `stats`)
+    senza dipendere obbligatoriamente da librerie grafiche esterne.
+    """
+    rows = store.get_extracted_atti(provincia=provincia, regione=regione)
+    nodes: Dict[str, Dict[str, Any]] = {}
+    edges: List[Dict[str, Any]] = []
+
+    for r in rows:
+        istat = r.get("codice_istat", "")
+        comune_id = f"comune:{istat}"
+        if comune_id not in nodes:
+            nodes[comune_id] = {
+                "id": comune_id,
+                "type": "Comune",
+                "label": r.get("nome_comune") or istat,
+                "provincia": r.get("provincia", ""),
+                "regione": r.get("regione", ""),
+            }
+
+        atto_id = f"atto:{r['atto_uid'][:12]}"
+        nodes[atto_id] = {
+            "id": atto_id,
+            "type": "Atto",
+            "label": f"{r.get('tipologia') or 'Atto'} {r.get('numero_atto') or ''}".strip(),
+            "importo_max": r.get("importo_max"),
+            "data_pubblicazione": r.get("data_pubblicazione", ""),
+        }
+        edges.append({"source": comune_id, "target": atto_id, "relation": "EMETTE"})
+
+        benef = (r.get("beneficiario_norm") or "").strip()
+        if benef:
+            benef_id = f"beneficiario:{benef}"
+            if benef_id not in nodes:
+                nodes[benef_id] = {"id": benef_id, "type": "Beneficiario", "label": benef}
+            edges.append(
+                {
+                    "source": atto_id,
+                    "target": benef_id,
+                    "relation": "ASSEGNA_A",
+                    "importo": r.get("importo_max"),
+                }
+            )
+
+        iban = (r.get("iban") or "").strip()
+        if iban:
+            iban_id = f"iban:{iban}"
+            if iban_id not in nodes:
+                nodes[iban_id] = {"id": iban_id, "type": "IBAN", "label": iban}
+            edges.append({"source": atto_id, "target": iban_id, "relation": "PAGA_SU"})
+
+        cig = (r.get("cig") or "").strip()
+        if cig:
+            cig_id = f"cig:{cig}"
+            if cig_id not in nodes:
+                nodes[cig_id] = {"id": cig_id, "type": "CIG", "label": cig}
+            edges.append({"source": atto_id, "target": cig_id, "relation": "RIFERISCE_CIG"})
+
+    return {
+        "scope": {"provincia": provincia, "regione": regione},
+        "nodes": list(nodes.values()),
+        "edges": edges,
+        "stats": {
+            "node_count": len(nodes),
+            "edge_count": len(edges),
+            "comuni_count": sum(1 for n in nodes.values() if n["type"] == "Comune"),
+            "beneficiari_count": sum(1 for n in nodes.values() if n["type"] == "Beneficiario"),
+        },
+    }

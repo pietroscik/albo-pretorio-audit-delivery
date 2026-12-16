@@ -68,10 +68,33 @@ CREATE TABLE IF NOT EXISTS ingestion_runs (
     duration_sec REAL
 );
 
+CREATE TABLE IF NOT EXISTS atti_estratti (
+    atto_uid TEXT PRIMARY KEY,
+    codice_istat TEXT NOT NULL,
+    nome_comune TEXT,
+    provincia TEXT,
+    regione TEXT,
+    pdf_sha256 TEXT,
+    text_source TEXT NOT NULL DEFAULT 'native_pdf',
+    text_len INTEGER NOT NULL DEFAULT 0,
+    cig TEXT,
+    cup TEXT,
+    iban TEXT,
+    beneficiario_norm TEXT,
+    importo_max REAL,
+    importi_json TEXT,
+    extracted_at TEXT NOT NULL,
+    FOREIGN KEY (atto_uid) REFERENCES atti_metadati(atto_uid)
+);
+
 CREATE INDEX IF NOT EXISTS idx_comuni_prov_reg ON comuni(provincia, regione);
 CREATE INDEX IF NOT EXISTS idx_atti_istat_data ON atti_metadati(codice_istat, data_pubblicazione);
 CREATE INDEX IF NOT EXISTS idx_atti_prov_reg ON atti_metadati(provincia, regione);
 CREATE INDEX IF NOT EXISTS idx_atti_triage_status ON atti_metadati(triage_level, ingestion_status);
+CREATE INDEX IF NOT EXISTS idx_estratti_benef_prov ON atti_estratti(beneficiario_norm, provincia);
+CREATE INDEX IF NOT EXISTS idx_estratti_iban ON atti_estratti(iban);
+CREATE INDEX IF NOT EXISTS idx_estratti_cig ON atti_estratti(cig);
+CREATE INDEX IF NOT EXISTS idx_estratti_sha256 ON atti_estratti(pdf_sha256);
 """
 
 
@@ -404,3 +427,111 @@ class TerritorialStore:
             "atti_l2_priority": int(atti_row["atti_l2_priority"] or 0),
             "pdf_reduction_pct": pdf_reduction_pct,
         }
+
+    def find_extraction_by_sha256(self, pdf_sha256: str) -> Optional[Dict[str, Any]]:
+        """Deduplica globale: verifica se un PDF con lo stesso SHA-256 è già stato estratto."""
+        if not pdf_sha256:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM atti_estratti WHERE pdf_sha256 = ? LIMIT 1",
+                (pdf_sha256,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def update_ingestion_status(self, atto_uid: str, status: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE atti_metadati SET ingestion_status = ?, updated_at = ? WHERE atto_uid = ?",
+                (status, _utc_now_iso(), atto_uid),
+            )
+
+    def save_extraction_result(self, extraction: Dict[str, Any], new_status: str = "parsed_l1") -> None:
+        """Salva le entità estratte in `atti_estratti` e aggiorna lo stato in `atti_metadati`."""
+        now = _utc_now_iso()
+        importi = extraction.get("importi", [])
+        importi_json = (
+            importi if isinstance(importi, str) else json.dumps(importi, ensure_ascii=False)
+        )
+        payload = {
+            "atto_uid": extraction["atto_uid"],
+            "codice_istat": extraction.get("codice_istat", ""),
+            "nome_comune": extraction.get("nome_comune", ""),
+            "provincia": (extraction.get("provincia") or "").upper(),
+            "regione": extraction.get("regione", ""),
+            "pdf_sha256": extraction.get("pdf_sha256", ""),
+            "text_source": extraction.get("text_source", "native_pdf"),
+            "text_len": int(extraction.get("text_len", 0)),
+            "cig": (extraction.get("cig") or "").upper(),
+            "cup": (extraction.get("cup") or "").upper(),
+            "iban": (extraction.get("iban") or "").upper(),
+            "beneficiario_norm": (extraction.get("beneficiario_norm") or "").upper().strip(),
+            "importo_max": extraction.get("importo_max"),
+            "importi_json": importi_json,
+            "extracted_at": now,
+        }
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO atti_estratti (
+                    atto_uid, codice_istat, nome_comune, provincia, regione,
+                    pdf_sha256, text_source, text_len, cig, cup, iban,
+                    beneficiario_norm, importo_max, importi_json, extracted_at
+                ) VALUES (
+                    :atto_uid, :codice_istat, :nome_comune, :provincia, :regione,
+                    :pdf_sha256, :text_source, :text_len, :cig, :cup, :iban,
+                    :beneficiario_norm, :importo_max, :importi_json, :extracted_at
+                )
+                ON CONFLICT(atto_uid) DO UPDATE SET
+                    pdf_sha256 = excluded.pdf_sha256,
+                    text_source = excluded.text_source,
+                    text_len = excluded.text_len,
+                    cig = excluded.cig,
+                    cup = excluded.cup,
+                    iban = excluded.iban,
+                    beneficiario_norm = excluded.beneficiario_norm,
+                    importo_max = excluded.importo_max,
+                    importi_json = excluded.importi_json,
+                    extracted_at = excluded.extracted_at
+                """,
+                payload,
+            )
+            conn.execute(
+                "UPDATE atti_metadati SET ingestion_status = ?, updated_at = ? WHERE atto_uid = ?",
+                (new_status, now, payload["atto_uid"]),
+            )
+
+    def get_extracted_atti(
+        self,
+        provincia: Optional[str] = None,
+        regione: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Restituisce tutti gli atti estratti nell'ambito territoriale (join con metadati)."""
+        clauses = ["1 = 1"]
+        params: List[Any] = []
+        if provincia:
+            clauses.append("UPPER(e.provincia) = UPPER(?)")
+            params.append(provincia.strip())
+        if regione:
+            clauses.append("LOWER(e.regione) = LOWER(?)")
+            params.append(regione.strip())
+
+        query = f"""
+            SELECT
+                e.*,
+                m.numero_atto,
+                m.data_pubblicazione,
+                m.tipologia,
+                m.oggetto,
+                m.dettaglio_url,
+                m.triage_level,
+                m.triage_score,
+                m.triage_reason
+            FROM atti_estratti e
+            JOIN atti_metadati m ON m.atto_uid = e.atto_uid
+            WHERE {' AND '.join(clauses)}
+            ORDER BY e.provincia, e.nome_comune, m.data_pubblicazione DESC
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(r) for r in rows]

@@ -197,3 +197,215 @@ def test_level0_harvester_async_multi_municipality_end_to_end(tmp_path: Path):
 
     summary = store.get_territorial_summary(provincia="AV")
     assert summary["comuni_ingeriti"] == 2
+
+
+def test_level1_worker_native_extraction_dedup_and_l2_escalation(tmp_path: Path):
+    from delibere_comunali.ingestion import Level1Worker
+
+    store = TerritorialStore(tmp_path / "territorial.db")
+    csv_file = tmp_path / "comuni.csv"
+    csv_file.write_text(
+        "codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url_albo_pretorio,scraper_adapter,is_active,homepage_url\n"
+        "064007,Avella,AV,Campania,A508,,https://avella.example.it/albo,halley_adapter,1,\n"
+        "064008,Baiano,AV,Campania,A580,,https://baiano.example.it/albo,halley_adapter,1,\n",
+        encoding="utf-8",
+    )
+    store.upsert_comuni_from_csv(csv_file)
+
+    store.upsert_atti_batch(
+        [
+            {
+                "atto_uid": "uid_native_1",
+                "codice_istat": "064007",
+                "nome_comune": "Avella",
+                "provincia": "AV",
+                "regione": "Campania",
+                "numero_atto": "1",
+                "data_pubblicazione": "2026-12-15",
+                "tipologia": "Determinazione",
+                "oggetto": "Affidamento diretto lavori",
+                "allegati": ["https://avella.example.it/pdf/1.pdf"],
+                "triage_level": int(TriageLevel.L2_PRIORITY),
+                "triage_score": 80,
+                "ingestion_status": "queued_l2",
+            },
+            {
+                "atto_uid": "uid_dedup_2",
+                "codice_istat": "064008",
+                "nome_comune": "Baiano",
+                "provincia": "AV",
+                "regione": "Campania",
+                "numero_atto": "2",
+                "data_pubblicazione": "2026-12-15",
+                "tipologia": "Determinazione",
+                "oggetto": "Copia identica allegato",
+                "allegati": ["https://baiano.example.it/pdf/dup.pdf"],
+                "triage_level": int(TriageLevel.L1_NATIVE),
+                "triage_score": 40,
+                "ingestion_status": "queued_l1",
+            },
+            {
+                "atto_uid": "uid_scan_l2",
+                "codice_istat": "064007",
+                "nome_comune": "Avella",
+                "provincia": "AV",
+                "regione": "Campania",
+                "numero_atto": "3",
+                "data_pubblicazione": "2026-12-15",
+                "tipologia": "Determinazione",
+                "oggetto": "Somma urgenza scansionata",
+                "allegati": ["https://avella.example.it/pdf/scan_l2.pdf"],
+                "triage_level": int(TriageLevel.L2_PRIORITY),
+                "triage_score": 90,
+                "ingestion_status": "queued_l2",
+            },
+            {
+                "atto_uid": "uid_scan_l1",
+                "codice_istat": "064008",
+                "nome_comune": "Baiano",
+                "provincia": "AV",
+                "regione": "Campania",
+                "numero_atto": "4",
+                "data_pubblicazione": "2026-12-15",
+                "tipologia": "Delibera",
+                "oggetto": "Delibera scansionata bassa priorita",
+                "allegati": ["https://baiano.example.it/pdf/scan_l1.pdf"],
+                "triage_level": int(TriageLevel.L1_NATIVE),
+                "triage_score": 25,
+                "ingestion_status": "queued_l1",
+            },
+        ]
+    )
+
+    native_bytes = b"%PDF-1.4 NATIVE-DOC-BYTES"
+    scan_bytes_l2 = b"%PDF-1.4 SCANNED-L2"
+    scan_bytes_l1 = b"%PDF-1.4 SCANNED-L1"
+
+    async def mock_bytes_fetcher(url: str) -> bytes:
+        if url.endswith("/1.pdf") or url.endswith("/dup.pdf"):
+            return native_bytes
+        if url.endswith("/scan_l2.pdf"):
+            return scan_bytes_l2
+        return scan_bytes_l1
+
+    def mock_text_extractor(data: bytes) -> str:
+        if data == native_bytes:
+            return (
+                "DETERMINAZIONE DIRIGENZIALE N. 1. "
+                "Aggiudicatario Ditta Alfa Costruzioni S.R.L. per l'importo di € 25.000,00. "
+                "CIG Z123456789 IBAN IT60X0542811101000000123456."
+            )
+        return ""  # Simula PDF scansionato senza testo nativo
+
+    worker = Level1Worker(
+        store=store,
+        max_concurrency=1,  # Deterministico per verificare dedup hit
+        delay_per_domain=0.0,
+        fetcher=mock_bytes_fetcher,
+        text_extractor=mock_text_extractor,
+    )
+    res = asyncio.run(worker.process_queue(provincia="AV", limit=10))
+    assert res.processed == 4
+    assert res.parsed_l1 == 2
+    assert res.dedup_hits == 1
+    assert res.escalated_l2_ocr == 1
+    assert res.skipped_low_prio_scan == 1
+    assert res.failed == 0
+
+    extracted = store.get_extracted_atti(provincia="AV")
+    assert len(extracted) == 2
+    assert extracted[0]["cig"] == "Z123456789"
+    assert extracted[0]["beneficiario_norm"] == "ALFA COSTRUZIONI"
+    assert extracted[0]["importo_max"] == 25000.0
+
+
+def test_territorial_audit_cross_entity_smurfing_shared_iban_and_federated_kg(tmp_path: Path):
+    from delibere_comunali.ingestion import (
+        build_federated_knowledge_graph,
+        run_territorial_audit,
+    )
+
+    store = TerritorialStore(tmp_path / "territorial.db")
+    csv_file = tmp_path / "comuni.csv"
+    csv_file.write_text(
+        "codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url_albo_pretorio,scraper_adapter,is_active,homepage_url\n"
+        "064007,Avella,AV,Campania,A508,,https://avella.example.it/albo,halley_adapter,1,\n"
+        "064008,Baiano,AV,Campania,A580,,https://baiano.example.it/albo,halley_adapter,1,\n"
+        "064099,Sperone,AV,Campania,I893,,https://sperone.example.it/albo,halley_adapter,1,\n",
+        encoding="utf-8",
+    )
+    store.upsert_comuni_from_csv(csv_file)
+
+    # Inserisci 3 atti su 3 comuni limitrofi: ciascuno €25.000 (< €40k), ma totale €75.000 (> €40k)!
+    # + un 4° atto con lo stesso IBAN ma diversa ragione sociale e senza CIG
+    atti = [
+        ("u1", "064007", "Avella", "ALFA COSTRUZIONI", "IT60X0542811101000000123456", "Z111111111", 25000.0),
+        ("u2", "064008", "Baiano", "ALFA COSTRUZIONI", "IT60X0542811101000000123456", "Z222222222", 25000.0),
+        ("u3", "064099", "Sperone", "ALFA COSTRUZIONI", "IT60X0542811101000000123456", "Z333333333", 25000.0),
+        ("u4", "064099", "Sperone", "BETA SERVIZI", "IT60X0542811101000000123456", "", 18000.0),
+    ]
+    store.upsert_atti_batch(
+        [
+            {
+                "atto_uid": uid,
+                "codice_istat": istat,
+                "nome_comune": nome,
+                "provincia": "AV",
+                "regione": "Campania",
+                "numero_atto": uid,
+                "data_pubblicazione": "2026-12-15",
+                "tipologia": "Determinazione",
+                "oggetto": f"Affidamento {uid}",
+                "triage_level": 2,
+                "triage_score": 80,
+                "ingestion_status": "queued_l2",
+            }
+            for uid, istat, nome, *_ in atti
+        ]
+    )
+    for uid, istat, nome, benef, iban, cig, imp in atti:
+        store.save_extraction_result(
+            {
+                "atto_uid": uid,
+                "codice_istat": istat,
+                "nome_comune": nome,
+                "provincia": "AV",
+                "regione": "Campania",
+                "pdf_sha256": f"sha_{uid}",
+                "text_source": "native_pdf",
+                "text_len": 500,
+                "cig": cig,
+                "iban": iban,
+                "beneficiario_norm": benef,
+                "importo_max": imp,
+                "importi": [imp],
+            }
+        )
+
+    report = run_territorial_audit(store, provincia="AV", sotto_soglia_threshold=40000.0)
+    assert report["extracted_atti_analyzed"] == 4
+    assert len(report["cross_entity_suppliers"]) == 1
+    assert report["cross_entity_suppliers"][0]["beneficiario_norm"] == "ALFA COSTRUZIONI"
+    assert report["cross_entity_suppliers"][0]["comuni_count"] == 3
+    assert report["cross_entity_suppliers"][0]["total_spend"] == 75000.0
+
+    # Cross-entity smurfing alert detected!
+    assert len(report["cross_entity_smurfing_alerts"]) == 1
+    assert report["cross_entity_smurfing_alerts"][0]["beneficiario_norm"] == "ALFA COSTRUZIONI"
+
+    # Shared IBAN across 2 distinct beneficiary names detected!
+    assert len(report["shared_iban_alerts"]) == 1
+    assert set(report["shared_iban_alerts"][0]["beneficiari_distinti"]) == {
+        "ALFA COSTRUZIONI",
+        "BETA SERVIZI",
+    }
+
+    # Missing CIG on €18.000 act detected!
+    assert len(report["missing_cig_alerts"]) == 1
+    assert report["missing_cig_alerts"][0]["atto_uid"] == "u4"
+
+    # Federated Knowledge Graph unifies the 3 municipalities + shared beneficiary/IBAN
+    kg = build_federated_knowledge_graph(store, provincia="AV")
+    assert kg["stats"]["comuni_count"] == 3
+    assert kg["stats"]["beneficiari_count"] == 2
+    assert kg["stats"]["edge_count"] > 0
