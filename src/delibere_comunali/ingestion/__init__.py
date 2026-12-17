@@ -22,6 +22,11 @@ from delibere_comunali.ingestion.level1_worker import (
     extract_structured_entities_fast,
     normalize_beneficiario,
 )
+from delibere_comunali.ingestion.level2_ocr_worker import (
+    Level2BatchResult,
+    Level2OCRWorker,
+    select_target_page_indices,
+)
 from delibere_comunali.ingestion.territorial_audit import (
     build_federated_knowledge_graph,
     run_territorial_audit,
@@ -35,6 +40,8 @@ __all__ = [
     "Level0Harvester",
     "Level1BatchResult",
     "Level1Worker",
+    "Level2BatchResult",
+    "Level2OCRWorker",
     "PerDomainRateLimiter",
     "TerritorialStore",
     "TriageDecision",
@@ -43,5 +50,6 @@ __all__ = [
     "extract_structured_entities_fast",
     "normalize_beneficiario",
     "run_territorial_audit",
+    "select_target_page_indices",
     "triage_atto",
 ]

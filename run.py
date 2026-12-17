@@ -761,6 +761,38 @@ def territorial_search(query: str, db: str, provincia: str, regione: str, sectio
     click.echo(json.dumps(hits, indent=2, ensure_ascii=False))
 
 
+@cli.command(name="ingest-l2")
+@click.option("--db", default="data/territorial.db", help="Percorso DB SQLite territoriale.")
+@click.option("--provincia", default=None, help="Filtra per sigla provincia (es. AV).")
+@click.option("--regione", default=None, help="Filtra per regione (es. Campania).")
+@click.option("--limit", default=50, type=int, help="Numero massimo di atti scansionati L2 da processare.")
+@click.option("--max-concurrency", default=4, type=int, help="Worker OCR paralleli.")
+@click.option("--dpi", default=180, type=int, help="Risoluzione rendering PDF per OCR (default 180 DPI).")
+@click.option("--max-pages", default=4, type=int, help="Pagine mirate per atto (prime + ultime).")
+def ingest_l2(db: str, provincia: str, regione: str, limit: int, max_concurrency: int, dpi: int, max_pages: int):
+    """
+    Ingestion territoriale v2 Livello 2: esegue OCR mirato (180 DPI, prime/ultime pagine)
+    solo sulla coda `queued_l2_ocr` ad alta priorità e indicizza il testo in FTS5.
+    """
+    from delibere_comunali.ingestion import Level2OCRWorker, TerritorialStore
+
+    store = TerritorialStore(db_path=db)
+    worker = Level2OCRWorker(
+        store=store,
+        max_concurrency=max_concurrency,
+        dpi=dpi,
+        max_pages=max_pages,
+    )
+    res = asyncio.run(
+        worker.process_queue(provincia=provincia, regione=regione, limit=limit)
+    )
+    click.echo(
+        f"Livello 2 OCR completato in {res.duration_sec}s | "
+        f"Processati: {res.processed} | Parsati L2: {res.parsed_l2} (dedup: {res.dedup_hits}) | "
+        f"Chunk FTS5: {res.fts_chunks_indexed} | OCR vuoti: {res.empty_ocr} | Errori: {res.failed}"
+    )
+
+
 if __name__ == "__main__":
     # Se viene eseguito direttamente con argomenti, usa il sistema legacy
     if len(sys.argv) > 1 and sys.argv[1] not in ['-h', '--help']:
@@ -768,8 +800,8 @@ if __name__ == "__main__":
         click_commands = ['enterprise', 'audit', 'build-kg', 'post-process-classification', 
                          'analyze-topology', 'supervised-training', 'metrics-exporter', 
                          'gdpr-delete', 'privacy-report', 'control-room', 'dashboard', 'ui',
-                         'ingest-l0', 'ingest-l1', 'territorial-status', 'territorial-audit',
-                         'territorial-search']
+                         'ingest-l0', 'ingest-l1', 'ingest-l2', 'territorial-status',
+                         'territorial-audit', 'territorial-search']
         if sys.argv[1] in click_commands:
             cli()
         else:
