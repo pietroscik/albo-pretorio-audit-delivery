@@ -59,7 +59,28 @@ def run_territorial_audit(
     Esegue l'audit cross-ente su tutti gli atti estratti nell'ambito territoriale.
     """
     summary = store.get_territorial_summary(provincia=provincia, regione=regione)
-    rows = store.get_extracted_atti(provincia=provincia, regione=regione)
+    raw_rows = store.get_extracted_atti(provincia=provincia, regione=regione)
+
+    from delibere_comunali.ingestion.level1_worker import normalize_beneficiario
+
+    # Deduplica righe duplicate sullo stesso (codice_istat, dettaglio_url) da precedenti run L0
+    # e ri-normalizza a runtime i beneficiari + scarta outlier > €50M (fondi nazionali PNRR / codici)
+    rows: List[Dict[str, Any]] = []
+    seen_act_urls = set()
+    for raw in raw_rows:
+        r = dict(raw)
+        det_url = (r.get("dettaglio_url") or "").strip()
+        if det_url.lower().startswith(("http://", "https://")):
+            dedup_key = (r.get("codice_istat", ""), det_url)
+            if dedup_key in seen_act_urls:
+                continue
+            seen_act_urls.add(dedup_key)
+
+        r["beneficiario_norm"] = normalize_beneficiario(r.get("beneficiario_norm") or "")
+        imp_raw = r.get("importo_max")
+        if imp_raw is not None and float(imp_raw) > 50_000_000.0:
+            r["importo_max"] = None
+        rows.append(r)
 
     by_benef: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     by_iban: Dict[str, List[Dict[str, Any]]] = defaultdict(list)

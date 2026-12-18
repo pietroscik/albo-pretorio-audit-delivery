@@ -588,4 +588,95 @@ def test_openweb_csrf_handshake_and_scarica_link():
     assert any(u.endswith("/openweb/pratiche/allegati.php?id=123&CSRF=abc") for u in urls)
 
 
+def test_audit_outlier_dedup_and_requeue_stubs(tmp_path):
+    from delibere_comunali.ingestion.territorial_audit import run_territorial_audit
+    from delibere_comunali.ingestion.territorial_store import TerritorialStore, compute_atto_uid
+    from delibere_comunali.patterns.albo_patterns import extract_importi
+
+    # 1. Outlier €1.85B rejected, valid municipal amount kept
+    vals = extract_importi("Fondo PNRR € 1.849.500.000,00 - Liquidazione € 24.500,00", "Determinazione")
+    assert 24500.0 in vals
+    assert all(v <= 50_000_000.0 for v in vals)
+
+    # 2. Same HTTP act URL produces identical atto_uid regardless of oggetto casing
+    u1 = compute_atto_uid(
+        "064120",
+        dettaglio_url="https://halleyweb.com/c064120/mc/mc_p_dettaglio.php?id_pubbl=431",
+        oggetto="Numero pubblicazione 431 Tipo Determinazion",
+    )
+    u2 = compute_atto_uid(
+        "064120",
+        dettaglio_url="https://halleyweb.com/c064120/mc/mc_p_dettaglio.php?id_pubbl=431",
+        oggetto="Numero pubblicazione 431 Tipo DETERMINAZION",
+    )
+    assert u1 == u2
+
+    # 3. Live audit cleans PARTECIPATE 0 / H-prefix, deduplicates same URL, and drops >€50M outliers
+    store = TerritorialStore(db_path=tmp_path / "test_clean.db")
+    csv_p = tmp_path / "comuni.csv"
+    csv_p.write_text(
+        "codice_istat,nome_comune,provincia,regione,url_albo_pretorio,scraper_adapter\n"
+        "064120,Zungoli,AV,Campania,https://halleyweb.com/c064120/mc/mc_p_ricerca.php,halleyweb_adapter\n"
+        "064010,Baiano,AV,Campania,https://servizi.comune.baiano.av.it/openweb/albo/albo_pretorio_full.php,halley_adapter\n",
+        encoding="utf-8",
+    )
+    store.upsert_comuni_from_csv(csv_p)
+    store.upsert_atti_batch(
+        [
+            {
+                "codice_istat": "064120",
+                "nome_comune": "Zungoli",
+                "provincia": "AV",
+                "regione": "Campania",
+                "oggetto": "Determinazione 431",
+                "dettaglio_url": "https://halleyweb.com/c064120/mc/mc_p_dettaglio.php?id_pubbl=431",
+                "triage_level": 1,
+                "ingestion_status": "parsed_l1",
+            },
+            {
+                "codice_istat": "064120",
+                "nome_comune": "Zungoli",
+                "provincia": "AV",
+                "regione": "Campania",
+                "oggetto": "DETERMINAZIONE 431",
+                "dettaglio_url": "https://halleyweb.com/c064120/mc/mc_p_dettaglio.php?id_pubbl=431",
+                "triage_level": 1,
+                "ingestion_status": "parsed_l1",
+            },
+            {
+                "codice_istat": "064010",
+                "nome_comune": "Baiano",
+                "provincia": "AV",
+                "regione": "Campania",
+                "oggetto": "Determina stub",
+                "dettaglio_url": "https://servizi.comune.baiano.av.it/openweb/albo/albo_dettagli.php?id=99",
+                "triage_level": 1,
+                "ingestion_status": "invalid_html_stub",
+            },
+        ]
+    )
+    store.save_extraction_result(
+        {
+            "atto_uid": u1,
+            "codice_istat": "064120",
+            "nome_comune": "Zungoli",
+            "provincia": "AV",
+            "regione": "Campania",
+            "pdf_sha256": "s1",
+            "cig": "",
+            "beneficiario_norm": "PARTECIPATE 0",
+            "importo_max": 1849500000.0,
+        }
+    )
+
+    report = run_territorial_audit(store, provincia="AV")
+    assert report["extracted_atti_analyzed"] == 1  # dup_1 & dup_2 deduplicated at upsert on same URL
+    assert len(report["missing_cig_alerts"]) == 0  # €1.85B outlier excluded
+
+    # 4. requeue_invalid_html_stubs resets invalid_html_stub -> queued_l1
+    requeued = store.requeue_invalid_html_stubs(provincia="AV")
+    assert requeued == 1
+
+
+
 
