@@ -109,3 +109,51 @@ def test_local_importer_skips_legacy_albo_download_and_html_stubs(tmp_path: Path
     assert "Albo Download" not in rep.per_ente
     assert rep.texts_extracted == 1
 
+
+def test_io_chain_optimizations_mapping_autodiscovery_and_audit_precision(tmp_path: Path, monkeypatch):
+    from delibere_comunali.ingestion.level1_worker import normalize_beneficiario
+
+    monkeypatch.chdir(tmp_path)
+
+    # 1. Beneficiary noise & trailing purpose clauses cleaned
+    assert normalize_beneficiario("IL RESPONSABILE DEL SERVIZIO") == ""
+    assert normalize_beneficiario("RIBASSO NELLA MISURA DEL 5") == ""
+    assert (
+        normalize_beneficiario("EUROPRINT PER ACQUISTO SCHEDE DI FAMIGLIA PER UFFICIO ANAGRAFE")
+        == "EUROPRINT"
+    )
+
+    # 2. Auto-discovery of data/mappatura_comuni_integrata.csv + duplicate 'unknown' guard
+    data_dir = tmp_path / "data"
+    (data_dir / "avella" / "albo_download" / "texts").mkdir(parents=True)
+    (data_dir / "mappatura_comuni_integrata.csv").write_text(
+        "codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url_albo_pretorio,scraper_adapter,is_active,homepage_url\n"
+        "64007,Avella,AV,Campania,A508,,https://avella.example.it/albo,halley_adapter,1,\n"
+        "64007,Avella,AV,Campania,A508,,,unknown,1,\n",
+        encoding="utf-8",
+    )
+    (data_dir / "avella" / "albo_download" / "texts" / "Altro_Relazione_stato_patrimoniale_2025.txt").write_text(
+        "RELAZIONE STATO PATRIMONIALE 2025 totale € 1.250.000,00",
+        encoding="utf-8",
+    )
+
+    store = TerritorialStore(tmp_path / "opt.db")
+    rep = import_local_data_dir(
+        store=store,
+        data_dir=data_dir,
+        mapping_csv="mappatura_comuni_integrata.csv",  # not in CWD -> auto-resolved inside data_dir
+        index_fts=True,
+    )
+    assert rep.per_ente["Avella"]["codice_istat"] == "064007"
+    assert rep.per_ente["Avella"]["provincia"] == "AV"
+
+    # Duplicate 'unknown' row must NOT overwrite valid halley_adapter
+    targets = store.get_comuni_targets(provincia="AV")
+    assert len(targets) == 1
+    assert targets[0]["scraper_adapter"] == "halley_adapter"
+
+    # Non-procurement act (stato patrimoniale) must NOT trigger missing_cig_alerts
+    audit = run_territorial_audit(store, provincia="AV")
+    assert audit["missing_cig_alerts"] == []
+
+

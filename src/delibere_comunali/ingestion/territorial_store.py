@@ -208,7 +208,7 @@ class TerritorialStore:
                 ELSE comuni.homepage_url
             END,
             scraper_adapter = CASE
-                WHEN excluded.scraper_adapter != '' THEN excluded.scraper_adapter
+                WHEN excluded.scraper_adapter != '' AND LOWER(excluded.scraper_adapter) != 'unknown' THEN excluded.scraper_adapter
                 ELSE comuni.scraper_adapter
             END,
             is_active = excluded.is_active
@@ -526,6 +526,81 @@ class TerritorialStore:
                 (new_status, now, payload["atto_uid"]),
             )
 
+    def save_extraction_results_batch(
+        self,
+        extractions: Iterable[Dict[str, Any]],
+        new_status: str = "parsed_l1",
+    ) -> int:
+        """Salva un batch di estrazioni in `atti_estratti` e aggiorna `atti_metadati` in una sola transazione."""
+        now = _utc_now_iso()
+        payloads: List[Dict[str, Any]] = []
+        status_updates: List[Tuple[str, str, str]] = []
+        for extraction in extractions:
+            importi = extraction.get("importi", [])
+            importi_json = (
+                importi if isinstance(importi, str) else json.dumps(importi, ensure_ascii=False)
+            )
+            uid = extraction["atto_uid"]
+            payloads.append(
+                {
+                    "atto_uid": uid,
+                    "codice_istat": normalize_istat(extraction.get("codice_istat", "")),
+                    "nome_comune": extraction.get("nome_comune", ""),
+                    "provincia": (extraction.get("provincia") or "").upper(),
+                    "regione": extraction.get("regione", ""),
+                    "pdf_sha256": extraction.get("pdf_sha256", ""),
+                    "text_source": extraction.get("text_source", "native_pdf"),
+                    "text_len": int(extraction.get("text_len", 0)),
+                    "cig": (extraction.get("cig") or "").upper(),
+                    "cup": (extraction.get("cup") or "").upper(),
+                    "iban": (extraction.get("iban") or "").upper(),
+                    "piva": (extraction.get("piva") or "").strip(),
+                    "cf": (extraction.get("cf") or "").upper().strip(),
+                    "beneficiario_norm": (extraction.get("beneficiario_norm") or "").upper().strip(),
+                    "importo_max": extraction.get("importo_max"),
+                    "importi_json": importi_json,
+                    "extracted_at": now,
+                }
+            )
+            status_updates.append((new_status, now, uid))
+
+        if not payloads:
+            return 0
+
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO atti_estratti (
+                    atto_uid, codice_istat, nome_comune, provincia, regione,
+                    pdf_sha256, text_source, text_len, cig, cup, iban, piva, cf,
+                    beneficiario_norm, importo_max, importi_json, extracted_at
+                ) VALUES (
+                    :atto_uid, :codice_istat, :nome_comune, :provincia, :regione,
+                    :pdf_sha256, :text_source, :text_len, :cig, :cup, :iban, :piva, :cf,
+                    :beneficiario_norm, :importo_max, :importi_json, :extracted_at
+                )
+                ON CONFLICT(atto_uid) DO UPDATE SET
+                    pdf_sha256 = excluded.pdf_sha256,
+                    text_source = excluded.text_source,
+                    text_len = excluded.text_len,
+                    cig = excluded.cig,
+                    cup = excluded.cup,
+                    iban = excluded.iban,
+                    piva = excluded.piva,
+                    cf = excluded.cf,
+                    beneficiario_norm = excluded.beneficiario_norm,
+                    importo_max = excluded.importo_max,
+                    importi_json = excluded.importi_json,
+                    extracted_at = excluded.extracted_at
+                """,
+                payloads,
+            )
+            conn.executemany(
+                "UPDATE atti_metadati SET ingestion_status = ?, updated_at = ? WHERE atto_uid = ?",
+                status_updates,
+            )
+        return len(payloads)
+
     def get_extracted_atti(
         self,
         provincia: Optional[str] = None,
@@ -593,6 +668,46 @@ class TerritorialStore:
                     rows,
                 )
         return len(rows)
+
+    def index_document_chunks_batch(
+        self,
+        doc_chunks: Iterable[Tuple[str, Iterable[Dict[str, Any]]]],
+    ) -> int:
+        """Indicizza (o re-indicizza) un batch di atti in FTS5 in una singola transazione SQLite."""
+        uids_to_clear: List[Tuple[str]] = []
+        all_rows: List[Tuple[str, str, str, str, str, int, str]] = []
+        for atto_uid, chunks in doc_chunks:
+            uids_to_clear.append((atto_uid,))
+            for idx, c in enumerate(chunks):
+                content = c.get("content") or ""
+                if not content.strip():
+                    continue
+                all_rows.append(
+                    (
+                        atto_uid,
+                        normalize_istat(c.get("codice_istat", "")),
+                        (c.get("provincia") or "").upper(),
+                        c.get("regione", ""),
+                        c.get("section_type", "FULL_TEXT"),
+                        int(c.get("chunk_index", idx)),
+                        content,
+                    )
+                )
+        if not uids_to_clear:
+            return 0
+        with self._connect() as conn:
+            conn.executemany("DELETE FROM atti_chunks_fts WHERE atto_uid = ?", uids_to_clear)
+            if all_rows:
+                conn.executemany(
+                    """
+                    INSERT INTO atti_chunks_fts (
+                        atto_uid, codice_istat, provincia, regione,
+                        section_type, chunk_index, content
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    all_rows,
+                )
+        return len(all_rows)
 
     def search_fts(
         self,

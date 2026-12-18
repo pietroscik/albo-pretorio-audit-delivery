@@ -139,15 +139,19 @@ def import_local_data_dir(
     e importa metadati, entità estratte da `texts/*.txt` e indice FTS5 in `store`.
     """
     t0 = time.monotonic()
+    base = Path(data_dir)
     if mapping_csv:
         m_path = Path(mapping_csv)
+        if not m_path.exists():
+            alt_path = base / m_path.name
+            if alt_path.exists():
+                m_path = alt_path
         if m_path.exists():
             store.upsert_comuni_from_csv(m_path)
 
     lookup = _build_comuni_lookup(store)
     rag = TerritorialHybridRAG(store=store) if index_fts else None
 
-    base = Path(data_dir)
     report = LocalImportReport()
     if not base.exists():
         return report
@@ -286,16 +290,23 @@ def import_local_data_dir(
 
             if txt_meta_batch:
                 store.upsert_atti_batch(txt_meta_batch)
-                for ext_row, raw_text in txt_ext_payloads:
-                    store.save_extraction_result(ext_row, new_status="parsed_l1")
-                    if rag is not None:
-                        ente_fts_count += rag.index_act_text(
-                            atto_uid=ext_row["atto_uid"],
-                            codice_istat=codice_istat,
-                            provincia=provincia,
-                            regione=regione,
-                            text=raw_text,
-                        )
+                store.save_extraction_results_batch(
+                    [ext_row for ext_row, _ in txt_ext_payloads],
+                    new_status="parsed_l1",
+                )
+                if rag is not None:
+                    ente_fts_count += rag.index_acts_batch(
+                        [
+                            {
+                                "atto_uid": ext_row["atto_uid"],
+                                "codice_istat": codice_istat,
+                                "provincia": provincia,
+                                "regione": regione,
+                                "text": raw_text,
+                            }
+                            for ext_row, raw_text in txt_ext_payloads
+                        ]
+                    )
                 ente_txt_count = len(txt_ext_payloads)
 
         store.mark_comune_ingested(codice_istat, "local_import_ok")

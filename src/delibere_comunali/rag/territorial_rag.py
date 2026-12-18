@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from delibere_comunali.ingestion.territorial_store import TerritorialStore
 
@@ -132,6 +132,43 @@ class TerritorialHybridRAG:
             for c in chunks
         ]
         return self.store.index_document_chunks(atto_uid, rows)
+
+    def index_acts_batch(
+        self,
+        acts: Iterable[Dict[str, Any]],
+        max_chunk_chars: int = 1500,
+        overlap: int = 150,
+    ) -> int:
+        """
+        Indicizza un batch di atti in un'unica transazione SQLite FTS5
+        (riduce drasticamente l'overhead di I/O rispetto alle chiamate singole).
+        """
+        batch: List[Tuple[str, List[Dict[str, Any]]]] = []
+        for act in acts:
+            chunks = chunk_document_by_sections(
+                act.get("text") or "",
+                max_chunk_chars=max_chunk_chars,
+                overlap=overlap,
+            )
+            if not chunks:
+                continue
+            uid = act["atto_uid"]
+            rows = [
+                {
+                    "atto_uid": uid,
+                    "codice_istat": act.get("codice_istat", ""),
+                    "provincia": act.get("provincia", ""),
+                    "regione": act.get("regione", ""),
+                    "section_type": c.section_type,
+                    "chunk_index": c.chunk_index,
+                    "content": c.text,
+                }
+                for c in chunks
+            ]
+            batch.append((uid, rows))
+        if not batch:
+            return 0
+        return self.store.index_document_chunks_batch(batch)
 
     def search(
         self,

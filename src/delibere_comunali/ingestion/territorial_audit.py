@@ -14,10 +14,37 @@ individuando pattern anomali che emergono solo incrociando più enti sullo stess
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Dict, List, Optional
 
 from delibere_comunali.ingestion.territorial_store import TerritorialStore
+
+_NON_PROCUREMENT_KEYWORDS = (
+    "bilancio",
+    "rendiconto",
+    "progr_annuale",
+    "programma annuale",
+    "dup",
+    "triennale",
+    "stato_patrimoniale",
+    "stato patrimoniale",
+    "fabbisogno",
+    "personale",
+    "salvaguardia",
+    "regolamento",
+    "statuto",
+    "consiglio comunale",
+    "consigliocomunale",
+    "aliquote",
+    "tariffe",
+    "tributi",
+    "piao",
+    "peg",
+    "piano_esecutivo",
+    "conto_consuntivo",
+    "riaccertamento",
+    "reimputati",
+)
 
 
 def run_territorial_audit(
@@ -56,7 +83,7 @@ def run_territorial_audit(
         tip_lower = (r.get("tipologia") or "").lower()
         is_budget_or_plan = any(
             kw in oggetto_lower or kw in tip_lower
-            for kw in ("bilancio", "rendiconto", "progr_annuale", "programma annuale", "dup", "triennale")
+            for kw in _NON_PROCUREMENT_KEYWORDS
         )
         if (
             importo is not None
@@ -89,8 +116,18 @@ def run_territorial_audit(
         total_spend = round(sum(amounts), 2)
         max_single = max(amounts) if amounts else 0.0
         piva_val = supplier_key[5:] if supplier_key.startswith("PIVA:") else ""
-        names = sorted({(i.get("beneficiario_norm") or "").strip() for i in items if (i.get("beneficiario_norm") or "").strip()})
-        display_benef = names[0] if names else supplier_key
+        name_counts = Counter(
+            (i.get("beneficiario_norm") or "").strip()
+            for i in items
+            if (i.get("beneficiario_norm") or "").strip()
+        )
+        names = sorted(name_counts.keys())
+        # Preferisci la denominazione più frequente (a parità, la più concisa)
+        display_benef = (
+            min(name_counts.keys(), key=lambda n: (-name_counts[n], len(n), n))
+            if name_counts
+            else supplier_key
+        )
 
         entry = {
             "supplier_key": supplier_key,
