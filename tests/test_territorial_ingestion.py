@@ -748,7 +748,40 @@ def test_normalize_beneficiario_filters_short_tokens_and_stopwords():
     assert normalize_beneficiario("SETTORE") == ""
     assert normalize_beneficiario("SETTORE TECNICO") == ""
     assert normalize_beneficiario("AGGIUDICATARIA REP N") == ""
+    assert normalize_beneficiario("SOSTIENE") == ""
     assert normalize_beneficiario("HERA COMM S.R.L.") == "HERA COMM"
+
+
+def test_halley_gridev_xml_parser_and_next_page():
+    from delibere_comunali.ingestion.level0_harvester import (
+        _extract_next_page_url,
+        _parse_metadata_and_next,
+    )
+
+    xml_grid = """<?xml version="1.0" encoding="ISO-8859-1"?>
+    <rows>
+      <row id="4412">
+        <cell>123/2026</cell>
+        <cell>Determinazione</cell>
+        <cell>Affidamento diretto servizio manutenzione & pulizia strade</cell>
+        <cell>15/12/2026</cell>
+      </row>
+    </rows>"""
+    items, next_u = _parse_metadata_and_next(
+        xml_grid,
+        "https://halleyweb.com/c064012/mc/mc_gridev_messi_datigrid.php?x=",
+    )
+    assert next_u is None
+    assert len(items) == 1
+    assert items[0]["numero_atto"] == "123/2026"
+    assert items[0]["data_pubblicazione"] == "15/12/2026"
+    assert items[0]["dettaglio_url"] == "https://halleyweb.com/c064012/mc/mc_gridev_dettaglio.php?x=&id_pubbl=4412"
+
+    html_pag = '<html><body><a class="next" href="determine?page=2">Successiva</a></body></html>'
+    assert _extract_next_page_url(
+        html_pag, "https://halleyweb.com/c064028/zf/index.php/atti-amministrativi/determine"
+    ) == "https://halleyweb.com/c064028/zf/index.php/atti-amministrativi/determine?page=2"
+
 
 
 

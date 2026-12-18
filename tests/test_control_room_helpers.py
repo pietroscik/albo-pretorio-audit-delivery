@@ -170,8 +170,10 @@ def test_net_spend_benchmark_dedup_and_cross_entity_graph(tmp_path: Path):
         {"atto_uid": "u4", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "oggetto": "Fornitura locale", "dettaglio_url": "https://a/4"},
         {"atto_uid": "u5", "codice_istat": "064010", "nome_comune": "Baiano", "provincia": "AV", "regione": "Campania", "oggetto": "Rifiuti Baiano", "dettaglio_url": "https://b/1"},
         {"atto_uid": "u6", "codice_istat": "064100", "nome_comune": "Sirignano", "provincia": "AV", "regione": "Campania", "oggetto": "Avviso generico", "dettaglio_url": "https://s/1"},
+        {"atto_uid": "u7", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "oggetto": "Relazione stato patrimoniale 2025", "dettaglio_url": "https://a/7"},
+        {"atto_uid": "u8", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "oggetto": "Delibera Giunta rifiuti senza CIG", "dettaglio_url": "https://a/8"},
     ])
-    # Same CIG on u1 and u2 (€25k each -> net €25k, not €50k); u3 is €120M outlier (ignored)
+    # Same CIG on u1 and u2 (€25k each -> net €25k); u3 €120M outlier; u7 balance sheet €13M; u8 non-CIG dup of u1 €25k
     for row in [
         {"atto_uid": "u1", "codice_istat": "064007", "provincia": "AV", "regione": "Campania", "cig": "B111111111", "piva": "02626510644", "beneficiario_norm": "IRPINIAMBIENTE", "importo_max": 25000.0, "pdf_sha256": "sha1"},
         {"atto_uid": "u2", "codice_istat": "064007", "provincia": "AV", "regione": "Campania", "cig": "B111111111", "piva": "02626510644", "beneficiario_norm": "IRPINIAMBIENTE", "importo_max": 25000.0, "pdf_sha256": "sha2"},
@@ -179,6 +181,8 @@ def test_net_spend_benchmark_dedup_and_cross_entity_graph(tmp_path: Path):
         {"atto_uid": "u4", "codice_istat": "064007", "provincia": "AV", "regione": "Campania", "cig": "B333333333", "piva": "09999999999", "beneficiario_norm": "DITTA LOCALE", "importo_max": 5000.0, "pdf_sha256": "sha4"},
         {"atto_uid": "u5", "codice_istat": "064010", "provincia": "AV", "regione": "Campania", "cig": "B222222222", "piva": "02626510644", "beneficiario_norm": "IRPINIAMBIENTE", "importo_max": 30000.0, "pdf_sha256": "sha5"},
         {"atto_uid": "u6", "codice_istat": "064100", "provincia": "AV", "regione": "Campania", "cig": "", "piva": "", "beneficiario_norm": "", "importo_max": 0.0, "pdf_sha256": "sha6"},
+        {"atto_uid": "u7", "codice_istat": "064007", "provincia": "AV", "regione": "Campania", "cig": "", "piva": "", "beneficiario_norm": "", "importo_max": 13_000_000.0, "pdf_sha256": "sha7"},
+        {"atto_uid": "u8", "codice_istat": "064007", "provincia": "AV", "regione": "Campania", "cig": "", "piva": "02626510644", "beneficiario_norm": "IRPINIAMBIENTE", "importo_max": 25000.0, "pdf_sha256": "sha8"},
     ]:
         store.save_extraction_result(row)
 
