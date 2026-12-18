@@ -194,7 +194,10 @@ except ImportError:
 advanced_extractor = DelibereExtractor() if DelibereExtractor else None
 
 try:
-    import google.generativeai as genai
+    import warnings as _warnings
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore", FutureWarning)
+        import google.generativeai as genai
 except ImportError:
     genai = None
 

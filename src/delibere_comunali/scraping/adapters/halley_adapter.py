@@ -162,7 +162,6 @@ class HalleyAdapter(BaseAdapter):
                     titolo_val = oggetto_val[:150] + ("..." if len(oggetto_val) > 150 else "")
                     
                     # Estrai data
-                    import re
                     data_match = re.search(r"\b(\d{2}/\d{2}/\d{4})\b", row_text)
                     if data_match:
                         data_val = data_match.group(1)
@@ -329,7 +328,69 @@ class HalleyAdapter(BaseAdapter):
                 unique_allegati.append(url)
         
         return ogg, uff, unique_allegati
-    
+
+    async def scrape_details_and_download(
+        self,
+        item: AlboItem,
+        download_dir: str,
+    ) -> Tuple[AlboItem, List[str]]:
+        """
+        Recupera i dettagli dell'atto (`oggetto`, `ufficio`, `allegati`) e scarica
+        gli allegati in `download_dir` (prima via HTTP diretto per OpenWeb, poi
+        fallback Playwright per popup JS Halleyweb).
+        """
+        out_path = Path(download_dir)
+        out_path.mkdir(parents=True, exist_ok=True)
+        downloaded_files: List[str] = []
+
+        if not item.dettaglio_url:
+            return item, downloaded_files
+
+        # 1. Fase veloce via HTTP (OpenWeb / link diretti)
+        try:
+            resp = await asyncio.to_thread(
+                requests.get, item.dettaglio_url, timeout=max(10, self.timeout // 1000)
+            )
+            if resp.ok:
+                ogg, uff, allegati = self.parse_detail_page(resp.text, item.dettaglio_url)
+                item.oggetto = ogg or item.oggetto
+                item.ufficio = uff or item.ufficio
+                item.allegati = allegati
+
+                for idx, att_url in enumerate(allegati, start=1):
+                    try:
+                        att_resp = await asyncio.to_thread(
+                            requests.get, att_url, timeout=max(15, self.timeout // 1000)
+                        )
+                        if not att_resp.ok:
+                            continue
+                        body = att_resp.content
+                        head_low = body[:1024].lstrip().lower()
+                        if head_low.startswith(b"<!doctype html") or head_low.startswith(b"<html") or b"var openweb_csrf" in head_low:
+                            continue
+                        fname = url_doc_name(att_url) or f"allegato_{idx}.pdf"
+                        fname = re.sub(r'[<>:"/\\|?*]', "_", fname)
+                        if not fname.lower().endswith((".pdf", ".p7m")):
+                            fname += ".pdf"
+                        fpath = out_path / fname
+                        fpath.write_bytes(body)
+                        downloaded_files.append(str(fpath))
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+
+        # 2. Fallback Playwright se non ha scaricato nulla via HTTP e Playwright è disponibile
+        if not downloaded_files and PLAYWRIGHT_AVAILABLE:
+            try:
+                downloaded_files = await self.download_attachment_with_playwright(
+                    item.dettaglio_url, download_dir
+                )
+            except Exception:
+                pass
+
+        return item, downloaded_files
+
     async def close(self):
         """Chiude tutte le risorse del browser"""
         if self.browser_context:
