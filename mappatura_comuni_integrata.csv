@@ -5892,7 +5892,6 @@ codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url
 62001,Airola,BN,Campania,A110,,,unknown,True,https://www.comune.airola.bn.it
 62002,Amorosi,BN,Campania,A265,,https://www.comune.amorosi.bn.it/albo-pretorio/,unknown,True,https://www.comune.amorosi.bn.it
 64103,Sperone,AV,Campania,I893,https://comune.sperone.av.it/,https://halleyweb.com/c064103/mc/mc_p_ricerca.php,halleyweb_adapter,True,https://comune.sperone.av.it/
-
 62003,Apice,BN,Campania,A328,,https://www.comune.apice.bn.it/amministrazione/trasparenza/trasparenza.html,halley_adapter,True,https://www.comune.apice.bn.it
 62004,Apollosa,BN,Campania,A330,,,unknown,True,
 62005,Arpaia,BN,Campania,A431,,,unknown,True,
@@ -6134,7 +6133,7 @@ codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url
 64073,Pietrastornina,AV,Campania,G629,,,unknown,True,
 64074,Prata di Principato Ultra,AV,Campania,G990,,,unknown,True,
 64075,Pratola Serra,AV,Campania,H006,,,unknown,True,
-64076,Quadrelle,AV,Campania,H097,,,unknown,True,
+64076,Quadrelle,AV,Campania,H097,https://www.comune.quadrelle.av.it,https://servizi.comune.quadrelle.av.it/openweb/albo/albo_pretorio_full.php,halley_adapter,True,
 64077,Quindici,AV,Campania,H128,,,unknown,True,
 64078,Roccabascerana,AV,Campania,H382,,,unknown,True,
 64079,Rocca San Felice,AV,Campania,H438,,,unknown,True,
@@ -6160,7 +6159,6 @@ codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url
 64100,Sirignano,AV,Campania,I756,,,unknown,True,
 64101,Solofra,AV,Campania,I805,,,unknown,True,
 64102,Sorbo Serpico,AV,Campania,I843,,,unknown,True,
-64103,Sperone,AV,Campania,I893,,,unknown,True,
 64104,Sturno,AV,Campania,I990,,,unknown,True,
 64105,Summonte,AV,Campania,L004,,,unknown,True,
 64106,Taurano,AV,Campania,L061,,,unknown,True,
