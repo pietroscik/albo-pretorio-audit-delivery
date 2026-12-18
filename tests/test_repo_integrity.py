@@ -92,3 +92,27 @@ def test_no_src_prefix_or_broken_or_legacy_poc_imports():
     assert not src_imports, "Non-canonical `src.*` imports found:\n" + "\n".join(src_imports)
     assert not broken_internal, "Broken internal imports found:\n" + "\n".join(broken_internal)
     assert not legacy_poc, "Legacy bare PoC imports found:\n" + "\n".join(legacy_poc)
+
+
+def test_p7m_import_safe_and_analyze_albo_no_regex_shadowing():
+    """p7m/p7m_unwrapper must import without SystemExit and analyze_albo must not shadow centralized regexes."""
+    import importlib
+
+    p7m = importlib.import_module("delibere_comunali.utils.p7m")
+    p7m_unwrapper = importlib.import_module("delibere_comunali.utils.p7m_unwrapper")
+    assert hasattr(p7m, "extract_embedded_content")
+    assert hasattr(p7m_unwrapper, "unwrap_p7m_file")
+
+    analyze_src = (SRC_PKG / "parsing" / "analyze_albo.py").read_text(encoding="utf-8")
+    tree = ast.parse(analyze_src)
+    top_level_assigned = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    top_level_assigned.add(t.id)
+    for sym in ("RX_CIG", "RX_CUP", "RX_OGGETTO", "RX_BENEF", "RX_IBAN", "IMPORTI_REGEX"):
+        assert sym not in top_level_assigned, (
+            f"analyze_albo.py must not locally shadow centralized pattern `{sym}`"
+        )
+

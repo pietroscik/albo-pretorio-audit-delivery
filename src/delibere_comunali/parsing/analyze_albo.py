@@ -49,12 +49,10 @@ from ..patterns.albo_patterns import (
     get_extended_accounting_patterns,
     get_category_specific_patterns,
     extract_cig_cup,
-    extract_date,
     extract_nomi_propri,
     match_patterns_in_text,
     get_patterns_by_category,
     ACCOUNTING_PATTERNS as EXTENDED_ACCOUNTING_PATTERNS,
-    PERSONNEL_PATTERNS,
     DETERMINATION_PATTERNS,
     DELIBERA_PATTERNS,
     ORDINANZA_PATTERNS,
@@ -92,7 +90,6 @@ from ..processing.event_factory import DigitalTwinEventFactory  # Added missing 
 procedure_builder = ProcedureBuilder()
 
 # --- CONFIGURAZIONE GLOBALE ---
-from ..utils.config import get_config
 config = get_config()
 
 try:
@@ -513,38 +510,8 @@ def lettere_to_numero(testo: str) -> Optional[float]:
         pass
     return None
 
-# Import the centralized patterns
-from ..patterns.albo_patterns import IMPORTI_REGEX
-
-# Regex per CIG e CUP (Migliorate per intercettare C.I.G., spaziature, ecc.)
-RX_CIG = re.compile(r'\bC\.?I\.?G\.?(?:\s*(?:n\.|numero|codice)?\s*[:\-]?\s*)([A-Z0-9]{10})\b', re.IGNORECASE)
-RX_CUP = re.compile(r'\bC\.?U\.?P\.?(?:\s*(?:n\.|numero|codice)?\s*[:\-]?\s*)([A-Z0-9]{15})\b', re.IGNORECASE)
-
-# Regex per dati specifici dell'atto
-RX_OGGETTO = re.compile(r'OGGETTO:\s*(.+?)(?=\s+(?:Registro\s+Generale\b|L[\'’\s]anno\b|CIG\s*[:\-]|CUP\s*[:\-]|Premess[oa]\b|Vist[oi]\s*(?::|il\b|la\b|i\b|le\b|che\b|l[\'’])|Considerat[oa]\b|Richiamat[oi]\b|Rilevat[oa]\b|Attes[oa]\b|Acquisit[oa]\b|Dato\s+atto\b|Preso\s+atto\b|DELIBERA\b|DETERMINA\b|ORDINA\b|IL\s+RESPONSABILE\b|IL\s+SINDACO\b|LA\s+GIUNTA\b|IL\s+CONSIGLIO\b|PARERE\b)|$)', re.IGNORECASE)
-RX_NUM_ATTO = re.compile(r'N\.\s*(\d+)\s*DEL\s*(\d{2}/\d{2}/\d{4})', re.IGNORECASE)
-RX_REG_GEN = re.compile(r'Registro Generale\s*N\.\s*(\d+)\s*DEL\s*(\d{2}/\d{2}/\d{4})', re.IGNORECASE)
-
-RX_RESPONSABILE = re.compile(r'IL\s+RESPONSABILE\s+DEL\s+SERVIZIO\s*(?:\n)?\s*(?:Finanziario)?\s*(?:dott\.|dott\.ssa|Avv\.|Ing\.|Arch\.)?\s*([A-Z][a-zà-úA-Z\s\.\'’]+(?:\s[A-Z][a-zà-úA-Z\s\.\'’]+)*)', re.IGNORECASE)
-RX_UFFICIO = re.compile(r'(?:Area|Settore|Servizio)\s+([A-Z][a-zà-úA-Z\s]+)', re.IGNORECASE)
-
-# Regex per il beneficiario (più robusta)
-RX_BENEF = [
-    # Pattern più specifici e affidabili vengono provati prima
-    re.compile(r'Denominazione:\s+([A-Z\s\.\'’\-]+)', re.IGNORECASE),
-    re.compile(r'(?:aggiudicatari[oa]|affidatari[oa]|ditta|societ[aà]|impresa)\s+(?:all[a\'’]\s+|è\s+)?([A-Z0-9\s\.\&\-\'\"]+?)(?:\s+con\s+sede|\s+p\.iva|\s+c\.f\.|\s+per\s+l\'importo|,|\n)', re.IGNORECASE),
-]
-
-
-# Regex per dati contabili
-RX_IMPEGNO = re.compile(r'(?:impegno|impegno\s+n\.|N\.\s+Impegno\s+Definitivo)\s*[:\s]*(\d+)', re.IGNORECASE)
-RX_ACCERT = re.compile(r'(?:accertamento|accertamento\s+n\.|N\.\s+Accertamento)\s*[:\s]*(\d+)', re.IGNORECASE)
-RX_CAPITOLO = re.compile(r'(?:capitolo|Capitolo\s+Quinti\s+Livello)\s*[:\s]*([\d\.]+)', re.IGNORECASE)
-RX_PEG     = re.compile(r"\b(PEG|missione|programma)\b[^\n\r]*", re.I)
-RX_IBAN    = re.compile(r'\bIT\s*\d{2}\s*[A-Z]\s*\d{5}\s*\d{5}\s*[0-9A-Z]{12}\b', re.IGNORECASE)
-
-# Regex per catturare l'importo specifico di liquidazione/SAL evitando il totale dell'appalto
-RX_IMPORTO_LIQUIDATO = re.compile(r'(?:liquidare|pagare|erogare|saldo del SAL|certificato di pagamento)[\s\w\n]{1,80}?(?:€|euro)\s*([\d.,]+)', re.IGNORECASE)
+# Centralized patterns (RX_CIG, RX_CUP, RX_OGGETTO, RX_BENEF, IMPORTI_REGEX, RX_IBAN, ...)
+# are imported at the top of this module from `..patterns.albo_patterns` (single source of truth).
 
 # Aggiunta funzione per l'estrazione delle date
 def extract_date_from_text(text: str) -> List[str]:
@@ -1234,7 +1201,7 @@ def main(args=None):
     dfp.to_csv(out_csv_allegati, index=False, encoding="utf-8")
 
     import dataclasses
-    feature_cols = [field.name for field in dataclasses.fields(ParsedDocument)]
+    feature_cols = [dc_field.name for dc_field in dataclasses.fields(ParsedDocument)]
     dff = dfp[[c for c in feature_cols if c in dfp.columns]].copy()
     dff.to_csv(out_csv_features, index=False, encoding="utf-8")
 

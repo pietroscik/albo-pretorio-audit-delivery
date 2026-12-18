@@ -84,7 +84,6 @@ def ingest_jsonl(path: Path, ente: str) -> Path:
 
 
 def cli():
-    import argparse
     p = argparse.ArgumentParser()
     p.add_argument("jsonl", help="adapter output (.jsonl)")
     p.add_argument("--ente", required=True)

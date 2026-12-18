@@ -47,7 +47,6 @@ class SemanticRAGEngine:
         self.metadata_path = self.data_path / "documenti_metadata.json"
         
         # Initialize privacy guard for GDPR compliance
-        from ..utils.privacy_guard import get_privacy_guard
         self.privacy_guard = get_privacy_guard()
         
         # Initialize FAISS index

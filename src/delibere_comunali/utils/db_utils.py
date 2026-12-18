@@ -27,7 +27,6 @@ from functools import wraps
 
 from .logger import get_logger
 from .cache import LRUCache
-from .logger import get_logger
 from .config import get_config
 
 logger = get_logger(__name__)

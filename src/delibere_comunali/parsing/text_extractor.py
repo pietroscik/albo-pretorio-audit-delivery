@@ -13,8 +13,7 @@ try:
 except ImportError:
     pytesseract = None
 
-import re
-from typing import Dict, Union, Tuple, Optional
+from typing import Dict, Union
 from ..utils.metrics_collector import get_metrics_collector
 
 logger = get_logger("text_extractor")
@@ -247,7 +246,7 @@ class TextExtractor:
         # Import required modules locally to avoid circular imports
         import fitz  # PyMuPDF
         from pdfminer.high_level import extract_text
-        from typing import Dict, Union
+        from typing import Dict
     
         metadata = {
             'is_signed_only': False,
