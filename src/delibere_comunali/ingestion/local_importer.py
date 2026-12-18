@@ -100,6 +100,10 @@ def _build_comuni_lookup(store: TerritorialStore) -> Dict[str, Dict[str, Any]]:
 
 def _infer_tipologia_from_stem(stem: str) -> str:
     low = (stem or "").lower()
+    if "vistocontabile" in low or "visto_contabile" in low:
+        return "Visto Contabile"
+    if "liquidaz" in low:
+        return "Liquidazione"
     if "determina" in low:
         return "Determinazione"
     if "delibera" in low:
@@ -111,6 +115,16 @@ def _infer_tipologia_from_stem(stem: str) -> str:
     if "bando" in low or "avviso" in low:
         return "Avviso"
     return ""
+
+
+def _is_html_error_stub(text: str) -> bool:
+    if len(text) > 1800:
+        return False
+    low = text.lower()
+    return (
+        "var openweb_csrf" in low
+        or "si devono abilitare i javascript" in low
+    )
 
 
 def import_local_data_dir(
@@ -145,6 +159,9 @@ def import_local_data_dir(
     else:
         for child in sorted(base.iterdir()):
             if not child.is_dir():
+                continue
+            # Evita di importare una cartella legacy `data/albo_download/` come finto comune
+            if child.name.lower() == "albo_download":
                 continue
             albo_dir = child / "albo_download" if (child / "albo_download").is_dir() else child
             if (albo_dir / "albo_metadati.csv").exists() or (albo_dir / "texts").is_dir():
@@ -198,6 +215,7 @@ def import_local_data_dir(
 
         # 2. Import testi estratti (`texts/*.txt`) -> entità validate + FTS5
         texts_dir = albo_dir / "texts"
+        pdf_dir = albo_dir / "pdf"
         if texts_dir.is_dir():
             txt_files = sorted(texts_dir.glob("*.txt"))
             if max_texts_per_ente is not None and max_texts_per_ente > 0:
@@ -208,8 +226,23 @@ def import_local_data_dir(
 
             for tf in txt_files:
                 raw_text = tf.read_text(encoding="utf-8", errors="replace")
-                if not raw_text.strip():
+                if not raw_text.strip() or _is_html_error_stub(raw_text):
                     continue
+                text_source = "local_txt"
+                # Molti .txt legacy v1 risultano troncati a 1200 caratteri prima del DISPOSITIVO:
+                # se esiste il PDF nativo corrispondente in `pdf/`, estraiamo il testo integrale.
+                if len(raw_text.strip()) <= 1250 and pdf_dir.is_dir():
+                    cand_pdf = pdf_dir / f"{tf.stem}.pdf"
+                    if cand_pdf.is_file():
+                        from delibere_comunali.ingestion.level1_worker import (
+                            _default_native_pdf_text,
+                        )
+
+                        pdf_txt = _default_native_pdf_text(cand_pdf.read_bytes())
+                        if len(pdf_txt) > len(raw_text):
+                            raw_text = pdf_txt
+                            text_source = "local_pdf_native"
+
                 uid = hashlib.sha256(f"{codice_istat}|local_txt|{tf.name}".encode("utf-8")).hexdigest()
                 text_sha = hashlib.sha256(raw_text.encode("utf-8", errors="ignore")).hexdigest()
                 tip_inf = _infer_tipologia_from_stem(tf.stem)
@@ -243,7 +276,7 @@ def import_local_data_dir(
                             "provincia": provincia,
                             "regione": regione,
                             "pdf_sha256": text_sha,
-                            "text_source": "local_txt",
+                            "text_source": text_source,
                             "text_len": len(raw_text),
                             **ent,
                         },
