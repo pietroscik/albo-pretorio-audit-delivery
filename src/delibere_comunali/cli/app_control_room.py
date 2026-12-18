@@ -421,7 +421,13 @@ elif ALLOW_GUEST_MODE:
     st.sidebar.caption("🔓 Modalità locale guest (`ALLOW_GUEST_MODE=true`)")
 
 enti_disponibili = get_enti()
-ente_selezionato = st.sidebar.selectbox("🏛️ Ente (Viste Singolo Comune)", enti_disponibili)
+ente_selezionato = st.sidebar.selectbox("🏛️ Ente Attivo", enti_disponibili)
+scope_mode = st.sidebar.radio(
+    "🎯 Ambito Visualizzazione:",
+    ["🏛️ Solo Comune Selezionato", "🌍 Tutto il Territorio (Cross-Ente)"],
+    help="In modalità Singolo Comune tutte le schede (Grafo, Ricerca, Alert, Dashboard) si discretizzano sull'Ente attivo.",
+)
+comune_scope: Optional[str] = ente_selezionato if scope_mode == "🏛️ Solo Comune Selezionato" else None
 
 BASE_PATH = Path(f"data/{ente_selezionato}/albo_download")
 if not BASE_PATH.exists():
@@ -491,14 +497,16 @@ if menu in SINGLE_ENTITY_VIEWS and df_all.empty:
 # 1. MODULO: OSSERVATORIO TERRITORIALE (v2)
 # ==========================================
 if menu == "🌍 Osservatorio Territoriale (v2)":
+    scope_label = (
+        f"🏛️ Focus su {ente_selezionato.upper()} (con relazioni cross-ente)"
+        if comune_scope
+        else "🌍 Tutto il Territorio (Cross-Ente)"
+    )
     st.markdown(
         '<p class="main-header">🌍 Osservatorio Territoriale & Vigilanza Cross-Ente (v2)</p>',
         unsafe_allow_html=True,
     )
-    st.caption(
-        "Store territoriale unificato SQLite WAL (`data/territorial.db`) alimentato da "
-        "`import-local-data`, `ingest-l0`, `ingest-l1` e `ingest-l2`."
-    )
+    st.caption(f"Ambito attivo: **{scope_label}** — cambia ente o ambito dalla sidebar.")
 
     col_cfg1, col_cfg2, col_cfg3, col_cfg4 = st.columns([2, 1, 1, 1])
     db_path_str = col_cfg1.text_input("Database Territoriale", value=str(DEFAULT_TERRITORIAL_DB))
@@ -528,69 +536,120 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
             sotto_soglia_threshold=float(soglia_eur),
         )
         t_sum = audit_report["territorial_summary"]
-        fed_kg = build_federated_knowledge_graph(t_store, provincia=prov_filter, regione=reg_filter)
+
+        # Discretizzazione su Ente Attivo quando è selezionato "Solo Comune Selezionato"
+        if comune_scope:
+            cs_low = comune_scope.lower()
+            smurf_view = [
+                x for x in audit_report["cross_entity_smurfing_alerts"]
+                if any(c.lower() == cs_low for c in x.get("comuni", []))
+            ]
+            sup_view = [
+                x for x in audit_report["cross_entity_suppliers"]
+                if any(c.lower() == cs_low for c in x.get("comuni", []))
+            ]
+            iban_view = [
+                x for x in audit_report["shared_iban_alerts"]
+                if any(c.lower() == cs_low for c in x.get("comuni", []))
+            ]
+            cig_view = [
+                x for x in audit_report["missing_cig_alerts"]
+                if (x.get("comune") or "").lower() == cs_low
+            ]
+            atti_comune_rows = t_store.get_extracted_atti(
+                provincia=prov_filter, regione=reg_filter, nome_comune=comune_scope
+            )
+            atti_est_count = len(atti_comune_rows)
+        else:
+            smurf_view = audit_report["cross_entity_smurfing_alerts"]
+            sup_view = audit_report["cross_entity_suppliers"]
+            iban_view = audit_report["shared_iban_alerts"]
+            cig_view = audit_report["missing_cig_alerts"]
+            atti_est_count = audit_report["extracted_atti_analyzed"]
+
+        fed_kg = build_federated_knowledge_graph(
+            t_store, provincia=prov_filter, regione=reg_filter, nome_comune=comune_scope
+        )
 
         k1, k2, k3, k4, k5 = st.columns(5)
-        k1.metric("Comuni Ingeriti / Mappati", f"{t_sum['comuni_ingeriti']} / {t_sum['comuni_mappati']}")
-        k2.metric("Atti Totali (Metadati)", f"{t_sum['atti_totali']:,}")
-        k3.metric("Atti Estratti Analizzati", f"{audit_report['extracted_atti_analyzed']:,}")
-        k4.metric("Fornitori Cross-Ente", len(audit_report["cross_entity_suppliers"]))
-        k5.metric("Alert Smurfing", len(audit_report["cross_entity_smurfing_alerts"]))
+        k1.metric(
+            "Ente / Comuni",
+            ente_selezionato.upper() if comune_scope else f"{t_sum['comuni_ingeriti']} / {t_sum['comuni_mappati']}",
+        )
+        k2.metric("Atti Totali (DB)", f"{t_sum['atti_totali']:,}")
+        k3.metric("Atti Estratti (Ambito)", f"{atti_est_count:,}")
+        k4.metric("Fornitori Cross-Ente", len(sup_view))
+        k5.metric("Alert Smurfing", len(smurf_view))
 
         export_payload = json.dumps(
-            {**audit_report, "federated_graph_stats": fed_kg["stats"]},
+            {
+                "scope_comune": comune_scope,
+                "cross_entity_suppliers": sup_view,
+                "cross_entity_smurfing_alerts": smurf_view,
+                "shared_iban_alerts": iban_view,
+                "missing_cig_alerts": cig_view,
+                "federated_graph_stats": fed_kg["stats"],
+            },
             indent=2,
             ensure_ascii=False,
         )
         st.download_button(
-            "📥 Esporta Report Audit Territoriale (JSON)",
+            "📥 Esporta Report Audit (JSON)",
             data=export_payload,
-            file_name="report_territoriale.json",
+            file_name=f"report_{ente_selezionato if comune_scope else 'territoriale'}.json",
             mime="application/json",
         )
 
         st.markdown("---")
         tab_audit, tab_search, tab_kg = st.tabs(
             [
-                "🚨 Alert Cross-Ente",
+                "🚨 Alert & Concentrazione",
                 "🔎 Ricerca Ibrida FTS5 (Citazioni)",
-                "🕸️ Grafo Federato Interattivo",
+                "🕸️ Grafo Relazionale Interattivo",
             ]
         )
 
         with tab_audit:
             st.subheader("Frazionamento / Sotto-Soglia Cross-Ente")
-            if audit_report["cross_entity_smurfing_alerts"]:
-                st.dataframe(pd.DataFrame(audit_report["cross_entity_smurfing_alerts"]), use_container_width=True)
+            if smurf_view:
+                st.dataframe(pd.DataFrame(smurf_view), use_container_width=True)
             else:
                 st.success("Nessun alert di frazionamento cross-ente oltre soglia nell'ambito selezionato.")
 
             st.subheader("Concentrazione Fornitori Multi-Comune (chiave P.IVA / Beneficiario)")
-            if audit_report["cross_entity_suppliers"]:
-                st.dataframe(pd.DataFrame(audit_report["cross_entity_suppliers"]), use_container_width=True)
+            if sup_view:
+                st.dataframe(pd.DataFrame(sup_view), use_container_width=True)
             else:
-                st.info("Nessun fornitore rilevato su 2 o più comuni nell'ambito selezionato.")
+                st.info("Nessun fornitore condiviso rilevato nell'ambito selezionato.")
 
             c_ib, c_cig = st.columns(2)
             with c_ib:
                 st.subheader("IBAN Condivisi tra Beneficiari Distinti")
-                if audit_report["shared_iban_alerts"]:
-                    st.dataframe(pd.DataFrame(audit_report["shared_iban_alerts"]), use_container_width=True)
+                if iban_view:
+                    st.dataframe(pd.DataFrame(iban_view), use_container_width=True)
                 else:
                     st.success("Nessun IBAN condiviso anomalo.")
             with c_cig:
                 st.subheader("Atti ≥ €5.000 Privi di CIG")
-                if audit_report["missing_cig_alerts"]:
-                    st.dataframe(pd.DataFrame(audit_report["missing_cig_alerts"]), use_container_width=True)
+                if cig_view:
+                    st.dataframe(pd.DataFrame(cig_view), use_container_width=True)
                 else:
                     st.success("Nessun atto rilevante privo di CIG.")
 
         with tab_search:
-            st.subheader("Ricerca Lessicale/Ibrida su Atti Indicizzati per Sezioni")
+            st.subheader(
+                f"Ricerca Lessicale/Ibrida ({f'Solo {ente_selezionato.upper()}' if comune_scope else 'Tutto il Territorio'})"
+            )
             q_terr = st.text_input("Query (CIG, P.IVA, fornitore, norma o parole chiave)", value="")
             if q_terr.strip():
                 t_rag = TerritorialHybridRAG(store=t_store)
-                hits = t_rag.search(q_terr.strip(), provincia=prov_filter, regione=reg_filter, limit=20)
+                hits = t_rag.search(
+                    q_terr.strip(),
+                    provincia=prov_filter,
+                    regione=reg_filter,
+                    nome_comune=comune_scope,
+                    limit=20,
+                )
                 if hits:
                     st.dataframe(pd.DataFrame(hits), use_container_width=True)
                 else:
@@ -676,6 +735,8 @@ elif menu == "📈 Benchmarking Comuni":
 # ==========================================
 elif menu == "🕸️ Knowledge Graph Relazionale":
     st.markdown('<p class="main-header">🕸️ Knowledge Graph Relazionale</p>', unsafe_allow_html=True)
+    kg_scope_txt = f"🏛️ Comune di **{ente_selezionato.upper()}**" if comune_scope else "🌍 **Tutto il Territorio (Cross-Ente)**"
+    st.caption(f"Ambito attivo: {kg_scope_txt} — cambia ente o ambito dalla sidebar.")
 
     tab_live, tab_legacy = st.tabs(["🌐 Grafo Interattivo Live (v2 SQLite)", "📄 Grafo Statico Legacy (HTML)"])
 
@@ -701,7 +762,9 @@ elif menu == "🕸️ Knowledge Graph Relazionale":
             )
             kg_max_2 = col_k3.slider("Max nodi", 30, 250, 140, 10, key="kg_tab_max")
 
-            fed_kg_live = build_federated_knowledge_graph(kg_store, provincia=kg_prov)
+            fed_kg_live = build_federated_knowledge_graph(
+                kg_store, provincia=kg_prov, nome_comune=comune_scope
+            )
             fig_live = render_plotly_knowledge_graph(fed_kg_live, mode=kg_mode_2, max_nodes=kg_max_2, height=720)
             if fig_live is not None:
                 st.plotly_chart(fig_live, use_container_width=True)
@@ -929,11 +992,19 @@ elif menu == "💬 Assistente RAG (IA)":
             from delibere_comunali.rag.territorial_rag import TerritorialHybridRAG
 
             col_r1, col_r2 = st.columns([3, 1])
-            q_fts = col_r1.text_input("Domanda o parole chiave (es. IRPINIAMBIENTE, 02626510644, affidamento diretto, CIG):")
+            scope_hint = f"Solo {ente_selezionato.upper()}" if comune_scope else "Tutto il Territorio"
+            q_fts = col_r1.text_input(
+                f"Domanda o parole chiave [{scope_hint}] (es. IRPINIAMBIENTE, 02626510644, affidamento diretto, CIG):"
+            )
             prov_r = col_r2.text_input("Provincia (opz.)", value="").strip() or None
             if q_fts.strip():
                 t_rag = TerritorialHybridRAG(store=TerritorialStore(db_path=DEFAULT_TERRITORIAL_DB))
-                hits = t_rag.search(q_fts.strip(), provincia=prov_r, limit=15)
+                hits = t_rag.search(
+                    q_fts.strip(),
+                    provincia=prov_r,
+                    nome_comune=comune_scope,
+                    limit=15,
+                )
                 if hits:
                     st.success(f"Trovate **{len(hits)}** citazioni auditabili:")
                     for idx, h in enumerate(hits, start=1):
