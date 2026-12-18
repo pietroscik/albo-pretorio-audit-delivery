@@ -70,9 +70,18 @@ TIPOLOGIA_FROM_OGGETTO = {
 
 def generate_openweb_base_url(ente: str) -> str:
     """Genera dinamicamente l'URL base per il sistema OpenWeb del comune specificato."""
-    # Converte il nome ente in formato standard per l'URL
-    ente_normalized = ente.lower().replace('_', '').replace('-', '')
-    
+    # Converte il nome ente in formato hostname valido (senza spazi, apostrofi, trattini)
+    ente_normalized = re.sub(r"[^a-z0-9]", "", (ente or "").lower())
+
+    # Prova prima a ricavare la provincia reale dall'anagrafica ISTAT (evita match falsi es. 'na' in 'mugnano')
+    try:
+        info = get_comune_data(ente)
+        prov_csv = str(info.get("provincia") or "").strip().lower()
+        if len(prov_csv) == 2 and prov_csv.isalpha():
+            return f"https://servizi.comune.{ente_normalized}.{prov_csv}.it/openweb/albo/albo_pretorio_full.php"
+    except Exception:
+        pass
+
     # Mappatura abbreviazioni province con copertura più precisa
     province_mapping = {
         # Province campana
@@ -515,8 +524,8 @@ def get_comune_data(ente: str) -> dict:
     Returns:
         Dizionario con i dati del comune
     """
-    # Normalizza il nome del comune per la ricerca
-    ente_normalized = ente.replace('_', '').replace('-', '').replace('.', '').lower()
+    # Normalizza il nome del comune per la ricerca (rimuove spazi, apostrofi, trattini, punti)
+    ente_normalized = re.sub(r"[^a-z0-9]", "", (ente or "").lower())
     print(f"DEBUG: Ricerca comune '{ente}' con nome normalizzato '{ente_normalized}'")
     
     # Cerchiamo prima nella mappatura integrata (aggiornata con risultati dello spidering)
@@ -526,7 +535,7 @@ def get_comune_data(ente: str) -> dict:
         print(f"DEBUG: Caricata mappatura integrata con {len(mappatura_integrata)} comuni")
         # Cerchiamo il comune nella mappatura integrata con ricerca ESATTA
         for idx, row in mappatura_integrata.iterrows():
-            nome_comune_db = str(row['nome_comune']).replace(' ', '').replace("'", "").replace("-", "").replace(".", "").lower()
+            nome_comune_db = re.sub(r"[^a-z0-9]", "", str(row['nome_comune']).lower())
             # Cerchiamo corrispondenza ESATTA (non parziale)
             if ente_normalized == nome_comune_db:
                 print(f"DEBUG: Trovato comune '{row['nome_comune']}' con URL albo: {row['url_albo_pretorio']}")
@@ -542,7 +551,7 @@ def get_comune_data(ente: str) -> dict:
         print(f"DEBUG: Caricata mappatura base con {len(mappatura_base)} comuni")
         # Cerchiamo il comune nella mappatura base con ricerca ESATTA
         for idx, row in mappatura_base.iterrows():
-            nome_comune_db = str(row['nome_comune']).replace(' ', '').replace("'", "").replace("-", "").replace(".", "").lower()
+            nome_comune_db = re.sub(r"[^a-z0-9]", "", str(row['nome_comune']).lower())
             # Cerchiamo corrispondenza ESATTA (non parziale)
             if ente_normalized == nome_comune_db:
                 print(f"DEBUG: Trovato comune '{row['nome_comune']}' nella mappatura base")
