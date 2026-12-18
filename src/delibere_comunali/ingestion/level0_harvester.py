@@ -296,13 +296,26 @@ def _build_openweb_csrf_url(url: str, csrf: str) -> str:
     qs = up.parse_qs(pu.query, keep_blank_values=True)
     qs["CSRF"] = [csrf]
     qs.setdefault("tabella_albo[page]", ["1"])
-    qs.setdefault("tabella_albo[start]", ["1"])
+    qs.setdefault("tabella_albo[start]", ["0"])
+    if "albo_pretorio_full.php" in pu.path.lower():
+        qs.setdefault("submit", ["Cerca"])
     new_q = up.urlencode(qs, doseq=True, safe="[]")
     return up.urlunparse((pu.scheme, pu.netloc, pu.path, pu.params, new_q, pu.fragment))
 
 
+def _openweb_corrente_fallback_url(url: str) -> Optional[str]:
+    """Converte `.../albo_pretorio_full.php` nell'albo corrente `.../albo_pretorio.php`."""
+    pu = up.urlparse(url)
+    if "albo_pretorio_full.php" not in pu.path.lower():
+        return None
+    new_path = pu.path.replace("albo_pretorio_full.php", "albo_pretorio.php").replace(
+        "ALBO_PRETORIO_FULL.PHP", "albo_pretorio.php"
+    )
+    return up.urlunparse((pu.scheme, pu.netloc, new_path, "", "", ""))
+
+
 async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
-    """Fetcher HTTP asincrono con handshake CSRF automatico nella stessa sessione per portali OpenWeb."""
+    """Fetcher HTTP asincrono con handshake CSRF + submit=Cerca e fallback albo_pretorio.php per OpenWeb."""
     headers = {
         "User-Agent": (
             "AlboPretorioRegTechBot/2.0 "
@@ -327,8 +340,15 @@ async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
                     async with session.get(csrf_url) as resp2:
                         if resp2.status < 400:
                             html2 = await resp2.text(errors="replace")
-                            if html2:
+                            if html2 and "albo_dettagli" in html2.lower():
                                 return html2
+                corrente_url = _openweb_corrente_fallback_url(url)
+                if corrente_url:
+                    async with session.get(corrente_url) as resp3:
+                        if resp3.status < 400:
+                            html3 = await resp3.text(errors="replace")
+                            if html3 and "albo_dettagli" in html3.lower():
+                                return html3
             return html
     except ImportError:
         import http.cookiejar
@@ -347,8 +367,18 @@ async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
                     try:
                         with opener.open(req2, timeout=timeout) as resp2:
                             html2 = resp2.read().decode("utf-8", errors="replace")
-                            if html2:
+                            if html2 and "albo_dettagli" in html2.lower():
                                 return html2
+                    except Exception:
+                        pass
+                corrente_url = _openweb_corrente_fallback_url(url)
+                if corrente_url:
+                    req3 = urllib.request.Request(corrente_url, headers=headers)
+                    try:
+                        with opener.open(req3, timeout=timeout) as resp3:
+                            html3 = resp3.read().decode("utf-8", errors="replace")
+                            if html3 and "albo_dettagli" in html3.lower():
+                                return html3
                     except Exception:
                         pass
             return html

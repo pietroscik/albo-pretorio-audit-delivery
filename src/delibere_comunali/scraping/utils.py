@@ -368,8 +368,10 @@ def encode_query(query: dict) -> str:
 def page_url(page: int, step: int = 15, csrf: Optional[str] = None, base_url: str = None) -> str:
     if base_url is None:
         base_url = "https://servizi.comune.avella.av.it/openweb/albo/albo_pretorio_full.php"  # fallback per compatibilità
-    start = 1 + (max(1, page) - 1) * step
+    start = (max(1, page) - 1) * step
     q = {"tabella_albo[page]": [str(max(1, page))], "tabella_albo[start]": [str(start)]}
+    if "albo_pretorio_full.php" in base_url.lower():
+        q["submit"] = ["Cerca"]
     if csrf:
         q = {"CSRF": [csrf], **q}
     return base_url + "?" + encode_query(q)
