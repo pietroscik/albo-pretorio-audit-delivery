@@ -70,12 +70,14 @@ class MetricsCollector:
             registry=self.registry
         )
         
-        # Start Prometheus server
-        try:
-            start_http_server(self.prometheus_port, registry=self.registry)
-            logging.info(f"Prometheus metrics server started on port {self.prometheus_port}")
-        except Exception as e:
-            logging.warning(f"Failed to start Prometheus server: {e}")
+        # Start Prometheus server only when explicitly enabled (avoid side effects on CLI runs)
+        import os as _os
+        if _os.getenv("ENABLE_PROMETHEUS_SERVER", "").lower() == "true":
+            try:
+                start_http_server(self.prometheus_port, registry=self.registry)
+                logging.info(f"Prometheus metrics server started on port {self.prometheus_port}")
+            except Exception as e:
+                logging.warning(f"Failed to start Prometheus server: {e}")
     
     def record_document_processed(self, document_type: str, processing_method: str, ente: str, processing_time_sec: float):
         """

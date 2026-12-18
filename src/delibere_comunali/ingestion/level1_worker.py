@@ -70,7 +70,24 @@ _BENEF_FALSE_POSITIVES = {
     "CHE HA PRESENTATO",
     "MAGGIORMENTE QUALIFICATA",
     "COMUNE DI AVELLA",
+    "IL RESPONSABILE DEL SERVIZIO",
+    "RESPONSABILE DEL SERVIZIO",
+    "RESPONSABILE DEL PROCEDIMENTO",
+    "SEGRETARIO COMUNALE",
+    "SINDACO",
+    "IL SINDACO",
+    "UFFICIO TECNICO",
+    "UFFICIO RAGIONERIA",
 }
+
+_BENEF_NOISE_SUBSTRINGS = (
+    "PROGRESSIVO FORNITORE",
+    "CONVENZIONE CONSIP",
+    "RESPONSABILE DEL SERVIZIO",
+    "RESPONSABILE DEL PROCEDIMENTO",
+    "RIBASSO NELLA MISURA",
+    "SEGRETARIO COMUNALE",
+)
 
 
 def normalize_beneficiario(nome: str) -> str:
@@ -80,6 +97,13 @@ def normalize_beneficiario(nome: str) -> str:
     s = nome.upper().strip()
     # Rimuovi suffisso burocratico Halleyweb ("- Progressivo Fornitore 123...")
     s = re.sub(r"[-–]?\s*PROGRESSIVO\s+FORNITORE.*$", "", s, flags=re.IGNORECASE)
+    # Rimuovi eventuali clausole descrittive accodate ("EUROPRINT PER ACQUISTO SCHEDE...")
+    s = re.sub(
+        r"\s+PER\s+(?:ACQUISTO|FORNITURA|SERVIZI[OI]?|LAVORI|AFFIDAMENTO|LIQUIDAZIONE|INTERVENTO|MANUTENZIONE)\b.*$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
     stopwords = [
         r"\bDITTA\b",
         r"\bIMPRESA\b",
@@ -93,7 +117,7 @@ def normalize_beneficiario(nome: str) -> str:
         s = re.sub(sw, "", s, flags=re.IGNORECASE)
     s = re.sub(r"[^\w\s]", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
-    if len(s) < 3 or s in _BENEF_FALSE_POSITIVES or any(fp in s for fp in ("PROGRESSIVO FORNITORE", "CONVENZIONE CONSIP")):
+    if len(s) < 3 or s in _BENEF_FALSE_POSITIVES or any(fp in s for fp in _BENEF_NOISE_SUBSTRINGS):
         return ""
     return s
 

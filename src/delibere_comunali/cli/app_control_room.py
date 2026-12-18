@@ -29,15 +29,17 @@ st.set_page_config(
 
 # Import del modulo di autenticazione con gestione fail-closed
 ALLOW_GUEST_MODE = os.getenv("ALLOW_GUEST_MODE", "").lower() == "true"
-try:
-    from delibere_comunali.web.auth import authenticate_user
-    AUTH_AVAILABLE = True
-except (ImportError, RuntimeError) as e:
+if ALLOW_GUEST_MODE:
     AUTH_AVAILABLE = False
-    if ALLOW_GUEST_MODE:
-        def authenticate_user():
-            return True, "guest", "guest"
-    else:
+
+    def authenticate_user():
+        return True, "guest", "guest"
+else:
+    try:
+        from delibere_comunali.web.auth import authenticate_user
+        AUTH_AVAILABLE = True
+    except (ImportError, RuntimeError) as e:
+        AUTH_AVAILABLE = False
         st.error(
             f"🔒 Modulo di autenticazione non disponibile ({e}). "
             "Installa `bcrypt` (`pip install bcrypt`) oppure imposta `ALLOW_GUEST_MODE=true` "
@@ -886,11 +888,24 @@ elif menu == "🌍 Osservatorio Territoriale (v2)":
         t_sum = audit_report["territorial_summary"]
         fed_kg = build_federated_knowledge_graph(t_store, provincia=prov_filter, regione=reg_filter)
 
-        k1, k2, k3, k4 = st.columns(4)
+        k1, k2, k3, k4, k5 = st.columns(5)
         k1.metric("Comuni Ingeriti / Mappati", f"{t_sum['comuni_ingeriti']} / {t_sum['comuni_mappati']}")
         k2.metric("Atti Totali (Metadati)", f"{t_sum['atti_totali']:,}")
-        k3.metric("PDF Risparmiati dal Triage", f"{t_sum['pdf_reduction_pct']}%")
+        k3.metric("Atti Estratti Analizzati", f"{audit_report['extracted_atti_analyzed']:,}")
         k4.metric("Fornitori Cross-Ente", len(audit_report["cross_entity_suppliers"]))
+        k5.metric("Alert Smurfing", len(audit_report["cross_entity_smurfing_alerts"]))
+
+        export_payload = json.dumps(
+            {**audit_report, "federated_graph_stats": fed_kg["stats"]},
+            indent=2,
+            ensure_ascii=False,
+        )
+        st.download_button(
+            "📥 Esporta Report Audit Territoriale (JSON)",
+            data=export_payload,
+            file_name="report_territoriale.json",
+            mime="application/json",
+        )
 
         st.markdown("---")
         tab_audit, tab_search, tab_kg = st.tabs([
