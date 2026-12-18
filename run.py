@@ -793,6 +793,38 @@ def ingest_l2(db: str, provincia: str, regione: str, limit: int, max_concurrency
     )
 
 
+@cli.command(name="import-local-data")
+@click.option("--data-dir", default="data", help="Cartella locale contenente le sottocartelle degli enti (es. data/).")
+@click.option("--db", default="data/territorial.db", help="Percorso DB SQLite territoriale di destinazione.")
+@click.option("--mapping", default="mappatura_comuni_integrata.csv", help="CSV anagrafica nazionale comuni.")
+@click.option("--no-fts", is_flag=True, help="Salta l'indicizzazione FTS5 per import ultra-rapido.")
+@click.option("--max-texts", default=None, type=int, help="Limite opzionale di file .txt per singolo ente.")
+def import_local_data(data_dir: str, db: str, mapping: str, no_fts: bool, max_texts: int):
+    """
+    Importa tutte le cartelle `data/<comune>/albo_download/` già presenti in locale
+    nello store territoriale v2 (`data/territorial.db`) con estrazione P.IVA/CF/IBAN/CIG e FTS5.
+    """
+    import json
+    from delibere_comunali.ingestion import TerritorialStore, import_local_data_dir
+
+    store = TerritorialStore(db_path=db)
+    rep = import_local_data_dir(
+        store=store,
+        data_dir=data_dir,
+        mapping_csv=mapping,
+        index_fts=not no_fts,
+        max_texts_per_ente=max_texts,
+    )
+    click.echo(
+        f"Import locale completato in {rep.duration_sec}s | "
+        f"Enti importati: {rep.enti_imported}/{rep.enti_found} | "
+        f"Metadati: {rep.metadati_rows} | Testi estratti: {rep.texts_extracted} | "
+        f"Chunk FTS5: {rep.fts_chunks_indexed}"
+    )
+    if rep.per_ente:
+        click.echo(json.dumps(rep.per_ente, indent=2, ensure_ascii=False))
+
+
 if __name__ == "__main__":
     # Se viene eseguito direttamente con argomenti, usa il sistema legacy
     if len(sys.argv) > 1 and sys.argv[1] not in ['-h', '--help']:
@@ -800,8 +832,8 @@ if __name__ == "__main__":
         click_commands = ['enterprise', 'audit', 'build-kg', 'post-process-classification', 
                          'analyze-topology', 'supervised-training', 'metrics-exporter', 
                          'gdpr-delete', 'privacy-report', 'control-room', 'dashboard', 'ui',
-                         'ingest-l0', 'ingest-l1', 'ingest-l2', 'territorial-status',
-                         'territorial-audit', 'territorial-search']
+                         'ingest-l0', 'ingest-l1', 'ingest-l2', 'import-local-data',
+                         'territorial-status', 'territorial-audit', 'territorial-search']
         if sys.argv[1] in click_commands:
             cli()
         else:

@@ -27,6 +27,10 @@ from delibere_comunali.ingestion.level2_ocr_worker import (
     Level2OCRWorker,
     select_target_page_indices,
 )
+from delibere_comunali.ingestion.local_importer import (
+    LocalImportReport,
+    import_local_data_dir,
+)
 from delibere_comunali.ingestion.territorial_audit import (
     build_federated_knowledge_graph,
     run_territorial_audit,
@@ -42,12 +46,14 @@ __all__ = [
     "Level1Worker",
     "Level2BatchResult",
     "Level2OCRWorker",
+    "LocalImportReport",
     "PerDomainRateLimiter",
     "TerritorialStore",
     "TriageDecision",
     "TriageLevel",
     "build_federated_knowledge_graph",
     "extract_structured_entities_fast",
+    "import_local_data_dir",
     "normalize_beneficiario",
     "run_territorial_audit",
     "select_target_page_indices",

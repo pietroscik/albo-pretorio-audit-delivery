@@ -1,0 +1,84 @@
+"""
+Unit tests for `import_local_data_dir`:
+- Auto-discovers multiple `data/<comune>/albo_download/` directories
+- Resolves ISTAT codes from mapping CSV and falls back safely on unknown local names
+- Extracts validated P.IVA/CF/IBAN/CIG from local `texts/*.txt`
+- Indexes into SQLite FTS5 and enables immediate cross-entity territorial audit
+"""
+
+from pathlib import Path
+
+from delibere_comunali.ingestion import (
+    TerritorialStore,
+    import_local_data_dir,
+    run_territorial_audit,
+)
+from delibere_comunali.rag.territorial_rag import TerritorialHybridRAG
+
+
+def test_import_local_data_dir_multi_municipality_end_to_end(tmp_path: Path):
+    mapping_csv = tmp_path / "mappatura.csv"
+    mapping_csv.write_text(
+        "codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url_albo_pretorio,scraper_adapter,is_active,homepage_url\n"
+        "64007,Avella,AV,Campania,A508,,https://avella.example.it/albo,halley_adapter,1,\n"
+        "64008,Baiano,AV,Campania,A580,,https://baiano.example.it/albo,halley_adapter,1,\n",
+        encoding="utf-8",
+    )
+
+    data_dir = tmp_path / "data"
+    # Ente 1: Avella
+    av_albo = data_dir / "avella" / "albo_download"
+    (av_albo / "texts").mkdir(parents=True)
+    (av_albo / "albo_metadati.csv").write_text(
+        "numero,data_pubblicazione,tipologia,oggetto,dettaglio_url,allegati\n"
+        "10,2026-12-10,Determinazione,Affidamento diretto lavori,https://avella.example.it/10,\n",
+        encoding="utf-8",
+    )
+    (av_albo / "texts" / "Determinazione_10.txt").write_text(
+        "DETERMINA affidamento diretto a Ditta Alfa Costruzioni S.R.L. "
+        "P.IVA 02275820641 CIG B111111111 per l'importo di € 25.000,00.",
+        encoding="utf-8",
+    )
+
+    # Ente 2: Baiano (stessa P.IVA con ragione sociale abbreviata -> smurfing cross-ente!)
+    ba_albo = data_dir / "baiano" / "albo_download"
+    (ba_albo / "texts").mkdir(parents=True)
+    (ba_albo / "texts" / "Determinazione_22.txt").write_text(
+        "DETERMINA liquidazione alla ditta Alfa Costr S.r.l. "
+        "P.IVA 02275820641 CIG B222222222 per l'importo di € 25.000,00.",
+        encoding="utf-8",
+    )
+
+    # Ente 3: Ente locale non presente nel CSV (deve creare fallback senza errori FK)
+    unk_albo = data_dir / "ente_pilota_custom" / "albo_download"
+    (unk_albo / "texts").mkdir(parents=True)
+    (unk_albo / "texts" / "Delibera_1.txt").write_text(
+        "DELIBERA di approvazione regolamento comunale.",
+        encoding="utf-8",
+    )
+
+    store = TerritorialStore(tmp_path / "territorial.db")
+    rep = import_local_data_dir(
+        store=store,
+        data_dir=data_dir,
+        mapping_csv=mapping_csv,
+        index_fts=True,
+    )
+
+    assert rep.enti_found == 3
+    assert rep.enti_imported == 3
+    assert rep.metadati_rows == 1
+    assert rep.texts_extracted == 3
+    assert rep.fts_chunks_indexed >= 3
+
+    # Verifica audit cross-ente immediato su AV
+    audit = run_territorial_audit(store, provincia="AV", sotto_soglia_threshold=40000.0)
+    assert len(audit["cross_entity_suppliers"]) == 1
+    assert audit["cross_entity_suppliers"][0]["piva"] == "02275820641"
+    assert audit["cross_entity_suppliers"][0]["comuni_count"] == 2
+    assert len(audit["cross_entity_smurfing_alerts"]) == 1
+
+    # Verifica ricerca FTS5 immediata
+    rag = TerritorialHybridRAG(store=store)
+    hits = rag.search("02275820641", provincia="AV", limit=5)
+    assert len(hits) == 2
