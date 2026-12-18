@@ -68,16 +68,9 @@ _DOC_TYPE_RULES = [
         ),
     ),
     (
-        "Regolamento / Statuto",
-        re.compile(
-            r"\b(?:regolamento\s+(?:comunale|per\s+|incentivi|tributi|tari|imu)|statuto\s+comunale|piano\s+integrato\s+di\s+attivit[aà]\s+e\s+organizzazione|\bpiao\b)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
         "Liquidazione",
         re.compile(
-            r"\b(?:determina(?:zione)?\s+di\s+liquidazione|liquidazione\s+(?:spesa|fattura|corrispettivo|compenso|sal\b|servizio|lavori)|determinadiliquidazione|atto\s+di\s+liquidazione)\b",
+            r"(?:\b(?:determina(?:zione)?\s+di\s+liquidazione|liquidazione\s+(?:spesa|fattura|corrispettivo|compenso|sal\b|servizio|lavori)|atto\s+di\s+liquidazione)\b|determinadiliquidazione)",
             re.IGNORECASE,
         ),
     ),
@@ -99,6 +92,13 @@ _DOC_TYPE_RULES = [
         "Determinazione",
         re.compile(
             r"\b(?:copia\s+di\s+determinazione|determinazione\s+(?:del\s+responsabile|dirigenziale|n\.|nr\.|a\s+contrarre|di\s+impegno)|determina\s+(?:n\.|nr\.|dirigenziale|del\s+responsabile))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Regolamento / Statuto",
+        re.compile(
+            r"\b(?:regolamento\s+(?:comunale|per\s+|incentivi|tributi|tari|imu)|statuto\s+comunale|piano\s+integrato\s+di\s+attivit[aà]\s+e\s+organizzazione|\bpiao\b)\b",
             re.IGNORECASE,
         ),
     ),

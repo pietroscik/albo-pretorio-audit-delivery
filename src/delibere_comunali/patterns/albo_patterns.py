@@ -49,6 +49,7 @@ RX_UFFICIO = re.compile(r'(?:Area|Settore|Servizio)\s+([A-Z][a-zà-úA-Z\s]+)', 
 # Regex per il beneficiario (più robusta)
 RX_BENEF = [
     # Pattern più specifici e affidabili vengono provati prima
+    re.compile(r'Descrizione\s+Creditore\s*[:\r\n]+\s*([A-Z0-9][A-Z0-9\s\.\&\-\'’]{2,100}?)(?=\s*(?:Codice\s+Fiscale|P\.?\s*Iva|C\.?\s*F\.|\r|\n|$))', re.IGNORECASE),
     re.compile(r'Denominazione:\s+([A-Z\s\.\'’\-]+)', re.IGNORECASE),
     re.compile(r'(?:aggiudicatari[oa]|affidatari[oa]|ditta|societ[aà]|impresa)\s+(?:all[a\'’]\s+|è\s+)?([A-Z0-9\s\.\&\-\'\"]+?)(?:\s+con\s+sede|\s+p\.iva|\s+c\.f\.|\s+per\s+l\'importo|,|\n)', re.IGNORECASE),
 ]

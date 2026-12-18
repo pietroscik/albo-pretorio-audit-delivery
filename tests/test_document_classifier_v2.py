@@ -105,3 +105,28 @@ def test_level1_worker_rejects_openweb_html_stub_without_ocr_escalation(tmp_path
             "SELECT ingestion_status FROM atti_metadati WHERE atto_uid = 'uid_html_stub'"
         ).fetchone()[0]
     assert status == "invalid_html_stub"
+
+
+def test_liquidazione_citing_regolamento_and_descrizione_creditore():
+    from delibere_comunali.ingestion import extract_structured_entities_fast
+
+    txt = (
+        "COPIA DI DETERMINAZIONE DEL RESPONSABILE\n"
+        "OGGETTO: CONFERIMENTO STRAORDINARIO RIFIUTI SOLIDI URBANI\n"
+        "Visto il Regolamento comunale di contabilità e lo Statuto comunale;\n"
+        "Descrizione Creditore\r\nIRPINIAMBIENTE S.P.A.\r\n"
+        "Codice Fiscale: 02626510644 - P.Iva: 02626510644\n"
+        "Importo € 40.000,00"
+    )
+    res = classify_document_v2(
+        txt,
+        filename="Determinazione_04_20042026_7546_DeterminadiLiquidazione_Copia_200_2026_1.txt",
+    )
+    assert res.doc_type == "Liquidazione"
+    assert res.is_key_document is True
+
+    ent = extract_structured_entities_fast(txt, doc_type=res.doc_type)
+    assert ent["beneficiario_norm"] == "IRPINIAMBIENTE"
+    assert ent["piva"] == "02626510644"
+    assert ent["importo_max"] == 40000.0
+

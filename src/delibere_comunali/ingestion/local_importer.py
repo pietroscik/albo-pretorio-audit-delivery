@@ -182,17 +182,29 @@ def import_local_data_dir(
         # 1. Import metadati (`albo_metadati.csv`)
         meta_csv = albo_dir / "albo_metadati.csv"
         if meta_csv.exists():
+            import ast as _ast
+
             meta_records: List[Dict[str, Any]] = []
             with meta_csv.open("r", encoding="utf-8", errors="replace", newline="") as f:
                 for row in csv.DictReader(f):
                     tip = row.get("tipologia") or ""
                     ogg = row.get("oggetto") or row.get("titolo") or ""
                     det_url = row.get("dettaglio_url") or row.get("page_url") or ""
-                    hint = f"{det_url} {row.get('allegati', '')}"
+                    raw_all = (row.get("allegati") or "").strip()
+                    parsed_allegati: List[str] = []
+                    if raw_all and raw_all != "[]":
+                        try:
+                            val = _ast.literal_eval(raw_all)
+                            if isinstance(val, (list, tuple)):
+                                parsed_allegati = [str(u).strip() for u in val if str(u).strip()]
+                        except Exception:
+                            if raw_all.startswith("http"):
+                                parsed_allegati = [raw_all]
+                    hint = f"{det_url} {raw_all}"
                     dec = triage_atto(
                         tipologia=tip,
                         oggetto=ogg,
-                        has_attachments=True,
+                        has_attachments=bool(parsed_allegati),
                         filename_hint=hint,
                     )
                     meta_records.append(
@@ -206,7 +218,7 @@ def import_local_data_dir(
                             "tipologia": tip,
                             "oggetto": ogg,
                             "dettaglio_url": det_url,
-                            "allegati": [],
+                            "allegati": parsed_allegati,
                             "triage_level": int(dec.level),
                             "triage_score": dec.score,
                             "triage_reason": dec.reason_summary,
