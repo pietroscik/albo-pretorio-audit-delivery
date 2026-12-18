@@ -207,4 +207,10 @@ def test_net_spend_benchmark_dedup_and_cross_entity_graph(tmp_path: Path):
     assert "comune:064100" not in net_cross["nodes"]
     assert len(net_cross["edges"]) == 2
 
+    # mode='full' under a tight max_nodes cap must still keep connected Atto hubs (never 0 edges)
+    net_full_tight = build_plotly_network_data(fed_kg, mode="full", max_nodes=8)
+    assert len(net_full_tight["nodes"]) <= 8
+    assert len(net_full_tight["edges"]) > 0
+
+
 
