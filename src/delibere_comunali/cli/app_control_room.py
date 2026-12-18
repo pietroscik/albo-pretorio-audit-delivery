@@ -134,6 +134,7 @@ if not BASE_PATH.exists(): BASE_PATH = Path("albo_download")
 
 st.sidebar.markdown("---")
 menu = st.sidebar.radio("📌 Navigazione:", [
+    "🌍 Osservatorio Territoriale (v2)",
     "📊 Dashboard Direzionale",
     "🔎 Esploratore Atti (Audit)",
     "💬 Assistente RAG (IA)",
@@ -846,3 +847,96 @@ elif menu == "🕵️ Audit HITL & Validazione":
             else:
                 st.error(f"File PDF non trovato al percorso: {pdf_path}")
 
+
+# ==========================================
+# 8. MODULO: OSSERVATORIO TERRITORIALE (v2)
+# ==========================================
+elif menu == "🌍 Osservatorio Territoriale (v2)":
+    st.markdown('<p class="main-header">🌍 Osservatorio Territoriale & Vigilanza Cross-Ente (v2)</p>', unsafe_allow_html=True)
+    st.caption("Legge direttamente lo store territoriale unificato SQLite WAL (`data/territorial.db`) alimentato da `ingest-l0`, `ingest-l1` e `ingest-l2`.")
+
+    col_cfg1, col_cfg2, col_cfg3, col_cfg4 = st.columns([2, 1, 1, 1])
+    db_path_str = col_cfg1.text_input("Database Territoriale", value="data/territorial.db")
+    prov_filter = col_cfg2.text_input("Provincia (es. AV)", value="").strip() or None
+    reg_filter = col_cfg3.text_input("Regione (es. Campania)", value="").strip() or None
+    soglia_eur = col_cfg4.number_input("Soglia Sotto-Soglia (€)", min_value=1000.0, value=40000.0, step=5000.0)
+
+    db_file = Path(db_path_str)
+    if not db_file.exists():
+        st.info(
+            "Database territoriale non ancora inizializzato. Esegui da terminale:\n\n"
+            "`python run.py ingest-l0 --provincia AV --db data/territorial.db`\n\n"
+            "`python run.py ingest-l1 --provincia AV --db data/territorial.db`"
+        )
+    else:
+        from delibere_comunali.ingestion import (
+            TerritorialStore,
+            build_federated_knowledge_graph,
+            run_territorial_audit,
+        )
+        from delibere_comunali.rag.territorial_rag import TerritorialHybridRAG
+
+        t_store = TerritorialStore(db_path=db_file)
+        audit_report = run_territorial_audit(
+            t_store,
+            provincia=prov_filter,
+            regione=reg_filter,
+            sotto_soglia_threshold=float(soglia_eur),
+        )
+        t_sum = audit_report["territorial_summary"]
+        fed_kg = build_federated_knowledge_graph(t_store, provincia=prov_filter, regione=reg_filter)
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Comuni Ingeriti / Mappati", f"{t_sum['comuni_ingeriti']} / {t_sum['comuni_mappati']}")
+        k2.metric("Atti Totali (Metadati)", f"{t_sum['atti_totali']:,}")
+        k3.metric("PDF Risparmiati dal Triage", f"{t_sum['pdf_reduction_pct']}%")
+        k4.metric("Fornitori Cross-Ente", len(audit_report["cross_entity_suppliers"]))
+
+        st.markdown("---")
+        tab_audit, tab_search, tab_kg = st.tabs([
+            "🚨 Alert Cross-Ente",
+            "🔎 Ricerca Ibrida FTS5 (Citazioni)",
+            "🕸️ Grafo Federato",
+        ])
+
+        with tab_audit:
+            st.subheader("Frazionamento / Sotto-Soglia Cross-Ente")
+            if audit_report["cross_entity_smurfing_alerts"]:
+                st.dataframe(pd.DataFrame(audit_report["cross_entity_smurfing_alerts"]), use_container_width=True)
+            else:
+                st.success("Nessun alert di frazionamento cross-ente oltre soglia nell'ambito selezionato.")
+
+            st.subheader("Concentrazione Fornitori Multi-Comune (chiave P.IVA / Beneficiario)")
+            if audit_report["cross_entity_suppliers"]:
+                st.dataframe(pd.DataFrame(audit_report["cross_entity_suppliers"]), use_container_width=True)
+            else:
+                st.info("Nessun fornitore rilevato su 2 o più comuni nell'ambito selezionato.")
+
+            c_ib, c_cig = st.columns(2)
+            with c_ib:
+                st.subheader("IBAN Condivisi tra Beneficiari Distinti")
+                if audit_report["shared_iban_alerts"]:
+                    st.dataframe(pd.DataFrame(audit_report["shared_iban_alerts"]), use_container_width=True)
+                else:
+                    st.success("Nessun IBAN condiviso anomalo.")
+            with c_cig:
+                st.subheader("Atti ≥ €5.000 Privi di CIG")
+                if audit_report["missing_cig_alerts"]:
+                    st.dataframe(pd.DataFrame(audit_report["missing_cig_alerts"]), use_container_width=True)
+                else:
+                    st.success("Nessun atto rilevante privo di CIG.")
+
+        with tab_search:
+            st.subheader("Ricerca Lessicale/Ibrida su Atti Indicizzati per Sezioni")
+            q_terr = st.text_input("Query (CIG, P.IVA, fornitore, norma o parole chiave)", value="")
+            if q_terr.strip():
+                t_rag = TerritorialHybridRAG(store=t_store)
+                hits = t_rag.search(q_terr.strip(), provincia=prov_filter, regione=reg_filter, limit=15)
+                if hits:
+                    st.dataframe(pd.DataFrame(hits), use_container_width=True)
+                else:
+                    st.warning("Nessuna citazione trovata per la query inserita.")
+
+        with tab_kg:
+            st.subheader("Statistiche Knowledge Graph Territoriale Federato")
+            st.json(fed_kg["stats"])

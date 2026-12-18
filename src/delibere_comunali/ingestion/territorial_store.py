@@ -660,3 +660,27 @@ class TerritorialStore:
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
+
+    def get_queued_l2_ocr(
+        self,
+        provincia: Optional[str] = None,
+        regione: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """Restituisce gli atti scansionati ad alta priorità in coda per OCR mirato (Livello 2)."""
+        clauses = ["ingestion_status = 'queued_l2_ocr'"]
+        params: List[Any] = []
+        if provincia:
+            clauses.append("UPPER(provincia) = UPPER(?)")
+            params.append(provincia.strip())
+        if regione:
+            clauses.append("LOWER(regione) = LOWER(?)")
+            params.append(regione.strip())
+        params.append(int(limit))
+        query = (
+            f"SELECT * FROM atti_metadati WHERE {' AND '.join(clauses)} "
+            "ORDER BY triage_score DESC, data_pubblicazione DESC LIMIT ?"
+        )
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(r) for r in rows]
