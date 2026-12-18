@@ -741,6 +741,17 @@ def test_p7m_in_memory_unwrap_and_zf_attachment_links():
     assert "Ufficio: RAGIONERIA" in txt
 
 
+def test_normalize_beneficiario_filters_short_tokens_and_stopwords():
+    from delibere_comunali.ingestion.level1_worker import normalize_beneficiario
+
+    assert normalize_beneficiario("H SO ME") == ""
+    assert normalize_beneficiario("SETTORE") == ""
+    assert normalize_beneficiario("SETTORE TECNICO") == ""
+    assert normalize_beneficiario("AGGIUDICATARIA REP N") == ""
+    assert normalize_beneficiario("HERA COMM S.R.L.") == "HERA COMM"
+
+
+
 
 
 

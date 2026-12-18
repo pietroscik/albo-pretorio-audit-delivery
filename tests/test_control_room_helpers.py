@@ -150,3 +150,57 @@ def test_build_evidentiary_dossier_html():
     assert "abcdef1234567890" in html
     assert "41,244.97" in html
 
+
+def test_net_spend_benchmark_dedup_and_cross_entity_graph(tmp_path: Path):
+    db_path = tmp_path / "territorial.db"
+    csv_path = tmp_path / "comuni.csv"
+    csv_path.write_text(
+        "codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url_albo_pretorio,scraper_adapter,is_active,homepage_url\n"
+        "064007,Avella,AV,Campania,A508,,https://avella.example.it/albo,halley_adapter,1,\n"
+        "064010,Baiano,AV,Campania,A580,,https://baiano.example.it/albo,halley_adapter,1,\n"
+        "064100,Sirignano,AV,Campania,I756,,https://sirignano.example.it/albo,halley_adapter,1,\n",
+        encoding="utf-8",
+    )
+    store = TerritorialStore(db_path=db_path)
+    store.upsert_comuni_from_csv(csv_path)
+    store.upsert_atti_batch([
+        {"atto_uid": "u1", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "oggetto": "Affidamento rifiuti", "dettaglio_url": "https://a/1"},
+        {"atto_uid": "u2", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "oggetto": "Liquidazione rifiuti", "dettaglio_url": "https://a/2"},
+        {"atto_uid": "u3", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "oggetto": "Fondo nazionale PNRR", "dettaglio_url": "https://a/3"},
+        {"atto_uid": "u4", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "oggetto": "Fornitura locale", "dettaglio_url": "https://a/4"},
+        {"atto_uid": "u5", "codice_istat": "064010", "nome_comune": "Baiano", "provincia": "AV", "regione": "Campania", "oggetto": "Rifiuti Baiano", "dettaglio_url": "https://b/1"},
+        {"atto_uid": "u6", "codice_istat": "064100", "nome_comune": "Sirignano", "provincia": "AV", "regione": "Campania", "oggetto": "Avviso generico", "dettaglio_url": "https://s/1"},
+    ])
+    # Same CIG on u1 and u2 (€25k each -> net €25k, not €50k); u3 is €120M outlier (ignored)
+    for row in [
+        {"atto_uid": "u1", "codice_istat": "064007", "provincia": "AV", "regione": "Campania", "cig": "B111111111", "piva": "02626510644", "beneficiario_norm": "IRPINIAMBIENTE", "importo_max": 25000.0, "pdf_sha256": "sha1"},
+        {"atto_uid": "u2", "codice_istat": "064007", "provincia": "AV", "regione": "Campania", "cig": "B111111111", "piva": "02626510644", "beneficiario_norm": "IRPINIAMBIENTE", "importo_max": 25000.0, "pdf_sha256": "sha2"},
+        {"atto_uid": "u3", "codice_istat": "064007", "provincia": "AV", "regione": "Campania", "cig": "B999999999", "piva": "", "beneficiario_norm": "", "importo_max": 120_000_000.0, "pdf_sha256": "sha3"},
+        {"atto_uid": "u4", "codice_istat": "064007", "provincia": "AV", "regione": "Campania", "cig": "B333333333", "piva": "09999999999", "beneficiario_norm": "DITTA LOCALE", "importo_max": 5000.0, "pdf_sha256": "sha4"},
+        {"atto_uid": "u5", "codice_istat": "064010", "provincia": "AV", "regione": "Campania", "cig": "B222222222", "piva": "02626510644", "beneficiario_norm": "IRPINIAMBIENTE", "importo_max": 30000.0, "pdf_sha256": "sha5"},
+        {"atto_uid": "u6", "codice_istat": "064100", "provincia": "AV", "regione": "Campania", "cig": "", "piva": "", "beneficiario_norm": "", "importo_max": 0.0, "pdf_sha256": "sha6"},
+    ]:
+        store.save_extraction_result(row)
+
+    bench = {row["Comune"]: row for row in compute_municipality_benchmarks(store, provincia="AV")}
+    # Avella net spend = €25k (CIG B111111111 deduped) + €5k (CIG B333333333), ignoring €120M outlier
+    assert bench["Avella"]["Spesa Estratta (€)"] == 30000.0
+    assert bench["Baiano"]["Spesa Estratta (€)"] == 30000.0
+
+    fed_kg = build_federated_knowledge_graph(store, provincia="AV")
+    # Default include_isolated=False hides Sirignano (no suppliers)
+    net_sup = build_plotly_network_data(fed_kg, mode="suppliers_only", include_isolated=False)
+    assert "comune:064100" not in net_sup["nodes"]
+    assert "comune:064007" in net_sup["nodes"]
+
+    net_iso = build_plotly_network_data(fed_kg, mode="suppliers_only", include_isolated=True)
+    assert "comune:064100" in net_iso["nodes"]
+
+    # cross_entity_only keeps only shared P.IVA 02626510644 and its 2 Comuni
+    net_cross = build_plotly_network_data(fed_kg, mode="cross_entity_only", include_isolated=False)
+    assert "piva:02626510644" in net_cross["nodes"]
+    assert "piva:09999999999" not in net_cross["nodes"]
+    assert "comune:064100" not in net_cross["nodes"]
+    assert len(net_cross["edges"]) == 2
+
+

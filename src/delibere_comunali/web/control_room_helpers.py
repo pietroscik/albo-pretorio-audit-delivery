@@ -125,19 +125,69 @@ def compute_municipality_benchmarks(
             f"""
             SELECT
                 codice_istat,
-                COUNT(*) AS atti_estratti,
-                ROUND(COALESCE(SUM(importo_max), 0), 2) AS spesa_totale,
-                COUNT(DISTINCT CASE WHEN piva != '' THEN piva END) AS fornitori_piva_unici,
-                SUM(CASE WHEN cig != '' THEN 1 ELSE 0 END) AS atti_con_cig,
-                SUM(CASE WHEN iban != '' THEN 1 ELSE 0 END) AS atti_con_iban
+                pdf_sha256,
+                cig,
+                piva,
+                iban,
+                importo_max
             FROM atti_estratti
             WHERE {where_sql}
-            GROUP BY codice_istat
             """,
             params,
         ).fetchall()
 
-    ext_by_istat = {r["codice_istat"]: dict(r) for r in ext_rows}
+    # Aggregazione anti-double-counting per Comune (dedup pdf_sha256 + max(importo_max) per CIG + cap <= 50M€)
+    ext_by_istat: Dict[str, Dict[str, Any]] = {}
+    by_istat_raw: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for r in ext_rows:
+        by_istat_raw[r["codice_istat"]].append(dict(r))
+
+    for istat, items in by_istat_raw.items():
+        seen_shas = set()
+        cig_bucket_max: Dict[str, float] = {}
+        non_cig_amounts: List[float] = []
+        pivas = set()
+        atti_cig = 0
+        atti_iban = 0
+
+        for it in items:
+            piva = (it.get("piva") or "").strip()
+            cig = (it.get("cig") or "").strip().upper()
+            iban = (it.get("iban") or "").strip()
+            if piva:
+                pivas.add(piva)
+            if cig:
+                atti_cig += 1
+            if iban:
+                atti_iban += 1
+
+            sha = (it.get("pdf_sha256") or "").strip()
+            if sha:
+                if sha in seen_shas:
+                    continue
+                seen_shas.add(sha)
+
+            imp_raw = it.get("importo_max")
+            if imp_raw is None:
+                continue
+            val = float(imp_raw)
+            if val <= 0 or val > 50_000_000.0:
+                continue
+            if cig:
+                if cig not in cig_bucket_max or val > cig_bucket_max[cig]:
+                    cig_bucket_max[cig] = val
+            else:
+                non_cig_amounts.append(val)
+
+        spesa_netta = round(sum(cig_bucket_max.values()) + sum(non_cig_amounts), 2)
+        ext_by_istat[istat] = {
+            "atti_estratti": len(items),
+            "spesa_totale": spesa_netta,
+            "fornitori_piva_unici": len(pivas),
+            "atti_con_cig": atti_cig,
+            "atti_con_iban": atti_iban,
+        }
+
     results: List[Dict[str, Any]] = []
     for m in meta_rows:
         istat = m["codice_istat"]
@@ -167,6 +217,7 @@ def build_plotly_network_data(
     fed_kg: Dict[str, Any],
     mode: str = "suppliers_only",
     max_nodes: int = 140,
+    include_isolated: bool = False,
 ) -> Dict[str, Any]:
     """
     Prepara coordinate (x, y), archi e metadati per il rendering interattivo Plotly
@@ -174,8 +225,8 @@ def build_plotly_network_data(
     deterministico puro Python senza dipendenze esterne).
 
     Modes:
-    - `suppliers_only`: collega direttamente `Comune -> P_IVA / Beneficiario`
-      (vista regolatore pulita e leggibile, evidenzia subito i fornitori condivisi).
+    - `cross_entity_only`: mostra SOLO i fornitori condivisi su >=2 Comuni (stelle rosse) e i relativi Comuni.
+    - `suppliers_only`: collega direttamente `Comune -> P_IVA / Beneficiario` (vista regolatore).
     - `full`: include anche nodi `Atto`, `CIG`, `IBAN` fino a `max_nodes`.
     """
     raw_nodes = {n["id"]: n for n in fed_kg.get("nodes", [])}
@@ -184,8 +235,7 @@ def build_plotly_network_data(
     nodes_out: Dict[str, Dict[str, Any]] = {}
     edges_out: List[Tuple[str, str, str]] = []
 
-    if mode == "suppliers_only":
-        # Ricostruisci archi diretti Comune -> P_IVA (o Beneficiario se manca P.IVA) via Atto
+    if mode in ("suppliers_only", "cross_entity_only"):
         atto_to_comune: Dict[str, str] = {}
         atto_to_piva: Dict[str, str] = {}
         atto_to_benef: Dict[str, str] = {}
@@ -216,7 +266,6 @@ def build_plotly_network_data(
             pair_counts[(com_id, sup_id)] += 1
             supplier_comuni[sup_id].add(com_id)
 
-        # Prioritizza fornitori cross-ente (presenti su >=2 comuni), poi per numero di atti
         ranked_suppliers = sorted(
             supplier_comuni.keys(),
             key=lambda sid: (
@@ -225,11 +274,18 @@ def build_plotly_network_data(
             ),
             reverse=True,
         )
+        if mode == "cross_entity_only":
+            ranked_suppliers = [sid for sid in ranked_suppliers if len(supplier_comuni[sid]) >= 2]
+
         comuni_ids = [nid for nid, n in raw_nodes.items() if n.get("type") == "Comune"]
         budget_sup = max(10, max_nodes - len(comuni_ids))
         kept_suppliers = set(ranked_suppliers[:budget_sup])
 
-        for cid in comuni_ids:
+        # Se include_isolated=False, tieni solo i Comuni effettivamente collegati ad almeno un fornitore
+        connected_comuni = {cid for (cid, sid) in pair_counts if sid in kept_suppliers}
+        comuni_to_keep = comuni_ids if include_isolated else [cid for cid in comuni_ids if cid in connected_comuni]
+
+        for cid in comuni_to_keep:
             nodes_out[cid] = {**raw_nodes[cid], "cross_entity": False}
         for sid in kept_suppliers:
             base_node = raw_nodes[sid]
@@ -237,7 +293,7 @@ def build_plotly_network_data(
             lbl = f"{base_node.get('label', sid)} ({extra_lbl})" if extra_lbl else base_node.get("label", sid)
             nodes_out[sid] = {
                 **base_node,
-                "label": lbl[:48],
+                "label": lbl[:42],
                 "cross_entity": len(supplier_comuni[sid]) >= 2,
                 "comuni_count": len(supplier_comuni[sid]),
             }
@@ -245,7 +301,6 @@ def build_plotly_network_data(
             if cid in nodes_out and sid in nodes_out:
                 edges_out.append((cid, sid, f"{cnt} atti"))
     else:
-        # Vista completa troncata ordinatamente per leggibilità
         priority_order = {"Comune": 0, "P_IVA": 1, "IBAN": 2, "Beneficiario": 3, "CIG": 4, "Atto": 5}
         sorted_nodes = sorted(
             raw_nodes.values(),
@@ -258,7 +313,7 @@ def build_plotly_network_data(
             if e.get("source") in kept and e.get("target") in kept:
                 edges_out.append((e["source"], e["target"], e.get("relation", "")))
 
-    # Calcola posizioni 2D: usa networkx spring_layout se disponibile, altrimenti layout concentrico
+    # Calcola posizioni 2D con spaziatura ariosa per evitare accavallamenti
     positions: Dict[str, Tuple[float, float]] = {}
     if nodes_out:
         try:
@@ -269,17 +324,22 @@ def build_plotly_network_data(
                 g.add_node(nid)
             for s, t, _ in edges_out:
                 g.add_edge(s, t)
-            raw_pos = nx.spring_layout(g, seed=42, k=1.2 / max(1.0, math.sqrt(len(nodes_out))))
+            raw_pos = nx.spring_layout(
+                g,
+                seed=42,
+                k=2.2 / max(1.0, math.sqrt(len(nodes_out))),
+                iterations=80,
+            )
             positions = {nid: (float(xy[0]), float(xy[1])) for nid, xy in raw_pos.items()}
         except ImportError:
             com_list = [nid for nid, n in nodes_out.items() if n.get("type") == "Comune"]
             other_list = [nid for nid in nodes_out if nid not in com_list]
             for i, nid in enumerate(com_list):
                 ang = (2 * math.pi * i) / max(1, len(com_list))
-                positions[nid] = (0.4 * math.cos(ang), 0.4 * math.sin(ang))
+                positions[nid] = (0.55 * math.cos(ang), 0.55 * math.sin(ang))
             for i, nid in enumerate(other_list):
                 ang = (2 * math.pi * i) / max(1, len(other_list))
-                r = 1.0 if nodes_out[nid].get("cross_entity") else 1.45
+                r = 1.15 if nodes_out[nid].get("cross_entity") else 1.65
                 positions[nid] = (r * math.cos(ang), r * math.sin(ang))
 
     return {

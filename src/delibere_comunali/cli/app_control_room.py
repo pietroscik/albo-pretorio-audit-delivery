@@ -129,9 +129,15 @@ def render_plotly_knowledge_graph(
     mode: str = "suppliers_only",
     max_nodes: int = 140,
     height: int = 680,
+    include_isolated: bool = False,
 ) -> Optional[go.Figure]:
     """Costruisce una figura Plotly interattiva dal Knowledge Graph Federato v2."""
-    net = build_plotly_network_data(fed_kg, mode=mode, max_nodes=max_nodes)
+    net = build_plotly_network_data(
+        fed_kg,
+        mode=mode,
+        max_nodes=max_nodes,
+        include_isolated=include_isolated,
+    )
     nodes = net["nodes"]
     edges = net["edges"]
     positions = net["positions"]
@@ -180,13 +186,22 @@ def render_plotly_knowledge_graph(
         else:
             color, symbol, size = color_map.get(group_key, ("#64748B", "circle", 10))
 
+        show_star_labels = (
+            group_key == "Fornitore Cross-Ente (≥2 Comuni)"
+            and (mode == "cross_entity_only" or len(items) <= 12)
+        )
         xs, ys, texts, hovers = [], [], [], []
         for nid, meta in items:
             x, y = positions[nid]
             xs.append(x)
             ys.append(y)
             lbl = str(meta.get("label", nid))
-            show_lbl = lbl if group_key in ("Comune", "Fornitore Cross-Ente (≥2 Comuni)") else ""
+            if group_key == "Comune":
+                show_lbl = lbl[:22] + ("…" if len(lbl) > 22 else "")
+            elif show_star_labels:
+                show_lbl = lbl[:18] + ("…" if len(lbl) > 18 else "")
+            else:
+                show_lbl = ""
             texts.append(show_lbl)
             extra = f" | Comuni: {meta['comuni_count']}" if meta.get("comuni_count") else ""
             hovers.append(f"<b>{lbl}</b><br>Tipo: {meta.get('type', '')}{extra}")
@@ -222,8 +237,15 @@ def render_plotly_knowledge_graph(
                 font=dict(size=15),
             ),
             showlegend=True,
+            legend=dict(
+                orientation="h",
+                yanchor="top",
+                y=-0.04,
+                xanchor="center",
+                x=0.5,
+            ),
             hovermode="closest",
-            margin=dict(b=20, l=10, r=10, t=45),
+            margin=dict(b=65, l=10, r=10, t=48),
             xaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
             yaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
             height=height,
@@ -757,17 +779,33 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
             c_m1, c_m2 = st.columns([2, 1])
             kg_mode = c_m1.radio(
                 "Livello di dettaglio grafo:",
-                ["suppliers_only", "full"],
+                ["cross_entity_only", "suppliers_only", "full"],
+                index=1,
                 format_func=lambda m: (
-                    "🎯 Comuni ↔ Fornitori / P.IVA (consigliato)"
-                    if m == "suppliers_only"
-                    else "🌐 Grafo Completo (Comuni, Atti, P.IVA, CIG, IBAN)"
+                    "⭐ Solo Fornitori Cross-Ente (≥2 Comuni)"
+                    if m == "cross_entity_only"
+                    else (
+                        "🎯 Comuni ↔ Fornitori / P.IVA (consigliato)"
+                        if m == "suppliers_only"
+                        else "🌐 Grafo Completo (Comuni, Atti, P.IVA, CIG, IBAN)"
+                    )
                 ),
                 horizontal=True,
                 key="v2_kg_mode",
             )
             max_n = c_m2.slider("Max nodi visualizzati", 30, 250, 120, 10, key="v2_kg_max")
-            fig_kg = render_plotly_knowledge_graph(fed_kg, mode=kg_mode, max_nodes=max_n)
+            show_iso_v2 = c_m2.checkbox(
+                "Mostra Comuni isolati",
+                value=False,
+                key="v2_kg_isolated",
+                help="Include i Comuni che non hanno ancora fornitori estratti nel grafo.",
+            )
+            fig_kg = render_plotly_knowledge_graph(
+                fed_kg,
+                mode=kg_mode,
+                max_nodes=max_n,
+                include_isolated=show_iso_v2,
+            )
             if fig_kg is not None:
                 st.plotly_chart(fig_kg, use_container_width=True)
             else:
@@ -849,21 +887,37 @@ elif menu == "🕸️ Knowledge Graph Relazionale":
             kg_prov = col_k1.text_input("Provincia (vuoto = tutti)", value="", key="kg_tab_prov").strip() or None
             kg_mode_2 = col_k2.radio(
                 "Modalità visualizzazione:",
-                ["suppliers_only", "full"],
+                ["cross_entity_only", "suppliers_only", "full"],
+                index=1,
                 format_func=lambda m: (
-                    "🎯 Comuni ↔ Fornitori / P.IVA (evidenzia connessioni cross-ente)"
-                    if m == "suppliers_only"
-                    else "🌐 Grafo Completo (Comuni, Atti, P.IVA, CIG, IBAN)"
+                    "⭐ Solo Fornitori Cross-Ente (≥2 Comuni)"
+                    if m == "cross_entity_only"
+                    else (
+                        "🎯 Comuni ↔ Fornitori / P.IVA"
+                        if m == "suppliers_only"
+                        else "🌐 Grafo Completo (Atti, P.IVA, CIG, IBAN)"
+                    )
                 ),
                 horizontal=True,
                 key="kg_tab_mode",
             )
             kg_max_2 = col_k3.slider("Max nodi", 30, 250, 140, 10, key="kg_tab_max")
+            show_iso_tab = col_k3.checkbox(
+                "Mostra Comuni isolati",
+                value=False,
+                key="kg_tab_isolated",
+            )
 
             fed_kg_live = build_federated_knowledge_graph(
                 kg_store, provincia=kg_prov, nome_comune=comune_scope
             )
-            fig_live = render_plotly_knowledge_graph(fed_kg_live, mode=kg_mode_2, max_nodes=kg_max_2, height=720)
+            fig_live = render_plotly_knowledge_graph(
+                fed_kg_live,
+                mode=kg_mode_2,
+                max_nodes=kg_max_2,
+                height=720,
+                include_isolated=show_iso_tab,
+            )
             if fig_live is not None:
                 st.plotly_chart(fig_live, use_container_width=True)
                 s_kg = fed_kg_live["stats"]
