@@ -196,13 +196,21 @@ def _parse_openweb_or_halley_links(html: str, base_url: str) -> List[Dict[str, A
 
         m_date = _re.search(r"\b(\d{2}/\d{2}/20\d{2}|20\d{2}-\d{2}-\d{2})\b", row_text)
         m_num = _re.search(r"\b(?:n\.?|nr\.?)\s*(\d+(?:/20\d{2})?)\b", row_text, _re.I)
-        allegati = [full_url] if ("getdoc.php" in href_low or href_low.endswith(".pdf")) else []
+        m_tip = _re.search(
+            r"\b(determinazion[ei]|determina|deliberazion[ei]|delibera|liquidazion[ei]|ordinanza|decreto|avviso|bando|visto\s+contabile)\b",
+            row_text,
+            _re.I,
+        )
+        tipologia = m_tip.group(1).title() if m_tip else ""
+        allegati = [
+            full_url
+        ] if ("getdoc.php" in href_low or "mc_attachment.php" in href_low or href_low.endswith(".pdf")) else []
 
         results.append(
             {
                 "numero_atto": m_num.group(1) if m_num else "",
                 "data_pubblicazione": m_date.group(1) if m_date else "",
-                "tipologia": "",
+                "tipologia": tipologia,
                 "oggetto": oggetto[:300],
                 "dettaglio_url": full_url,
                 "allegati": allegati,
@@ -215,6 +223,11 @@ def _parse_metadata_and_next(html: str, base_url: str) -> tuple[List[Dict[str, A
     """Restituisce `(records, next_url)` per la paginazione di Livello 0."""
     next_url: Optional[str] = None
     normalized: List[Dict[str, Any]] = []
+    base_low = (base_url or "").lower()
+    is_known_portal = any(
+        k in base_low for k in ("openweb", "halleyweb", "mc_p_ricerca", "mc_gridev_messi", "albo_pretorio_full")
+    )
+
     try:
         from delibere_comunali.scraping.parsers import parse_list_page
 
@@ -241,7 +254,12 @@ def _parse_metadata_and_next(html: str, base_url: str) -> tuple[List[Dict[str, A
     except Exception as exc:
         logger.debug("Fallback parser HTML su %s: %s", base_url, exc)
 
-    if not normalized:
+    # Sui portali OpenWeb/Halleyweb il parser dedicato evita link nav/intestazione e cattura tutti gli atti
+    if is_known_portal:
+        portal_rows = _parse_openweb_or_halley_links(html, base_url)
+        if portal_rows:
+            normalized = portal_rows
+    elif not normalized:
         normalized = _parse_openweb_or_halley_links(html, base_url)
 
     return normalized, next_url

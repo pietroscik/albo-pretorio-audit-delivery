@@ -88,6 +88,7 @@ _BENEF_NOISE_SUBSTRINGS = (
     "RESPONSABILE DEL PROCEDIMENTO",
     "RIBASSO NELLA MISURA",
     "SEGRETARIO COMUNALE",
+    "PARTECIPATE",
 )
 
 
@@ -118,7 +119,13 @@ def normalize_beneficiario(nome: str) -> str:
         s = re.sub(sw, "", s, flags=re.IGNORECASE)
     s = re.sub(r"[^\w\s]", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
-    if len(s) < 3 or s in _BENEF_FALSE_POSITIVES or any(fp in s for fp in _BENEF_NOISE_SUBSTRINGS):
+    # Rimuovi artefatti di colonna/bullet a singola lettera davanti a forme giuridiche (es. "H COOPERATIVA SOCIALE...")
+    s = re.sub(
+        r"^[A-Z0-9]\s+(?=(?:COOPERATIVA|CONSORZIO|ASSOCIAZIONE|FONDAZIONE|STUDIO|COMUNE|PROVINCIA|REGIONE|ISTITUTO)\b)",
+        "",
+        s,
+    )
+    if len(s) < 3 or s.isdigit() or s in _BENEF_FALSE_POSITIVES or any(fp in s for fp in _BENEF_NOISE_SUBSTRINGS):
         return ""
     return s
 
@@ -225,26 +232,43 @@ def is_html_error_bytes(payload: bytes) -> bool:
 
 
 def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List[str]:
-    """Estrae link diretti PDF/allegati da una pagina HTML di dettaglio OpenWeb/Halleyweb."""
+    """Estrae e ordina per priorità i link diretti PDF/allegati da una pagina HTML di dettaglio."""
     import urllib.parse as _up
 
     text = html_bytes.decode("utf-8", errors="replace")
-    candidates: List[str] = []
-    # 1. Cerca href verso getDoc.php, mc_attachment.php, .pdf, .p7m
+    high_prio: List[str] = []
+    low_prio: List[str] = []
+
+    def _add(raw_url: str, is_high: bool) -> None:
+        u = raw_url.strip()
+        low = u.lower()
+        if not u or low.startswith(("javascript:", "mailto:", "#")):
+            return
+        if low.endswith((".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico")):
+            return
+        full = _up.urljoin(base_url, u)
+        target = high_prio if is_high else low_prio
+        if full not in high_prio and full not in low_prio:
+            target.append(full)
+
+    # 1. Cerca href espliciti (alta priorità per endpoint documento, bassa per generico "download")
     for m in re.finditer(r'href\s*=\s*["\']([^"\']+)["\']', text, re.IGNORECASE):
         href = m.group(1).strip()
         low = href.lower()
-        if any(p in low for p in ("getdoc.php", "mc_attachment.php", ".pdf", ".p7m", "download")):
-            if not low.startswith(("javascript:", "mailto:", "#")):
-                full = _up.urljoin(base_url, href)
-                if full not in candidates:
-                    candidates.append(full)
-    # 2. Cerca onclick="window.open('mc_attachment.php?...')"
-    for m in re.finditer(r"['\"]([^'\"]*(?:mc_attachment\.php|getDoc\.php)[^'\"]*)['\"]", text, re.IGNORECASE):
-        full = _up.urljoin(base_url, m.group(1).strip())
-        if full not in candidates:
-            candidates.append(full)
-    return candidates
+        if any(p in low for p in ("getdoc.php", "mc_attachment.php", ".pdf", ".p7m")):
+            _add(href, is_high=True)
+        elif "download" in low:
+            _add(href, is_high=False)
+
+    # 2. Cerca onclick="window.open('mc_attachment.php?...')" o getDoc.php
+    for m in re.finditer(
+        r"['\"]([^'\"]*(?:mc_attachment\.php|getDoc\.php|[^'\"]+\.pdf(?:\.p7m)?)[^'\"]*)['\"]",
+        text,
+        re.IGNORECASE,
+    ):
+        _add(m.group(1), is_high=True)
+
+    return high_prio + low_prio
 
 
 def _select_pdf_url(atto_row: Dict[str, Any]) -> str:
@@ -299,10 +323,17 @@ class Level1Worker:
             try:
                 pdf_bytes = await self._download(url)
                 if is_html_error_bytes(pdf_bytes):
-                    # Se l'URL era una pagina di dettaglio (es. albo_dettagli_full.php), prova a risolvere il link PDF diretto
+                    # Se l'URL era una pagina di dettaglio (es. albo_dettagli_full.php / mc_p_dettaglio.php),
+                    # prova fino ai primi 3 link allegati ordinati per priorità finché uno restituisce un PDF reale
                     resolved_pdfs = _extract_pdf_urls_from_detail_html(pdf_bytes, url)
-                    if resolved_pdfs:
-                        pdf_bytes = await self._download(resolved_pdfs[0])
+                    for cand_url in resolved_pdfs[:3]:
+                        try:
+                            cand_bytes = await self._download(cand_url)
+                            if not is_html_error_bytes(cand_bytes):
+                                pdf_bytes = cand_bytes
+                                break
+                        except Exception:
+                            continue
                 if is_html_error_bytes(pdf_bytes):
                     self.store.update_ingestion_status(uid, "invalid_html_stub")
                     return {"outcome": "failed", "uid": uid, "error": "Risposta HTML di errore al posto del PDF"}

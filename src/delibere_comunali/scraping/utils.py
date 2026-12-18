@@ -459,20 +459,27 @@ def can_fetch(rp: RobotFileParser, url: str, user_agent: str) -> bool:
         return True
 
 def guess_next_url(base_url: str, step_default: int = 15) -> Optional[str]:
-    """Fallback per OpenWeb: incrementa page/start se non troviamo link 'successivo'."""
+    """Fallback per OpenWeb: incrementa page/start solo su URL OpenWeb con sessione/CSRF o paginazione già attiva."""
+    url_low = (base_url or "").lower()
+    if "openweb" not in url_low and "albo_pretorio_full" not in url_low:
+        return None
+
     pu = up.urlparse(base_url)
     qs = up.parse_qs(pu.query, keep_blank_values=True)
+    # OpenWeb senza token CSRF (e senza parametri tabella_albo già presenti) restituisce HTTP 400
+    has_csrf = any(k.lower() == "csrf" and v and v[0] for k, v in qs.items())
+    has_openweb_paging = "tabella_albo[page]" in qs or "tabella_albo[start]" in qs
+    if not has_csrf and not has_openweb_paging:
+        return None
+
     try:
         page = int(qs.get('tabella_albo[page]', ['1'])[0])
         start = int(qs.get('tabella_albo[start]', ['1'])[0])
     except Exception:
-        # se non presenti, inizializziamo per passare alla pagina 2
         page, start = 1, 1
 
-    # heuristica del passo: OpenWeb spesso usa 15; se è presente 'start', stimiamo dal valore
     step = step_default
     if start > 1:
-        # prova a dedurre dal pattern (start = 1 + (page-1)*step) => step = round((start-1)/(page-1))
         try:
             if page > 1:
                 est = int(round((start - 1) / (page - 1)))

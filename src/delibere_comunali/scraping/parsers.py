@@ -17,6 +17,75 @@ def compact_text(text: str) -> str:
     return " ".join((text or "").split())
 
 
+_ACT_LINK_PATTERNS = (
+    "albo_dettagli",
+    "mc_p_dettaglio",
+    "mc_attachment.php",
+    "getdoc.php",
+    "dettaglio_atto",
+    "visualizza_atto",
+    "id_pubbl=",
+    ".pdf",
+    ".p7m",
+)
+
+_NAV_BAD_HREF_PARTS = (
+    "javascript:",
+    "mailto:",
+    "tel:",
+    "/portal",
+    "facebook.com",
+    "twitter.com",
+    "linkedin.com",
+    "cookie",
+    "privacy",
+    "login",
+    "accedi",
+)
+
+
+def _is_usable_href(href: str) -> bool:
+    h = (href or "").strip()
+    if not h or h == "#" or h.startswith("#"):
+        return False
+    low = h.lower()
+    return not any(bad in low for bad in _NAV_BAD_HREF_PARTS)
+
+
+def _select_row_act_link(row, base_url: str) -> Optional[str]:
+    """Seleziona il miglior link di dettaglio/allegato dentro una riga, ignorando link nav/sort/JS."""
+    # Ignora righe di intestazione pura (solo <th>, nessun <td>)
+    if row.name == "tr" and row.find_all("th") and not row.find_all("td"):
+        return None
+
+    anchors = row.find_all("a", href=True)
+    if not anchors:
+        return None
+
+    # 1. Priorità ai link espliciti di atto/allegato
+    for a in anchors:
+        raw = (a.get("href") or "").strip()
+        if not _is_usable_href(raw):
+            continue
+        if any(pat in raw.lower() for pat in _ACT_LINK_PATTERNS):
+            return up.urljoin(base_url, raw)
+
+    # 2. Fallback al primo link pulito (non nav, non stesso URL base, non link di ordinamento tabella)
+    base_clean = base_url.split("#")[0].rstrip("/")
+    for a in anchors:
+        raw = (a.get("href") or "").strip()
+        if not _is_usable_href(raw):
+            continue
+        low = raw.lower()
+        if any(p in low for p in ("order=", "sort=", "ordina=", "dir=asc", "dir=desc")):
+            continue
+        full = up.urljoin(base_url, raw)
+        if full.split("#")[0].rstrip("/") == base_clean:
+            continue
+        return full
+    return None
+
+
 def parse_list_page(html: str, base_url: str) -> Tuple[List[AlboItem], Optional[str]]:
     soup = BeautifulSoup(html, "html.parser")
     items: List[AlboItem] = []
@@ -25,15 +94,19 @@ def parse_list_page(html: str, base_url: str) -> Tuple[List[AlboItem], Optional[
     if not rows:
         rows = soup.select("div.risultato, div.elenco, li")
 
+    seen_hrefs = set()
     for r in rows:
-        a = r.find("a", href=True)
-        if not a:
+        # Salta link dentro navbar/header/footer
+        if r.find_parent(["nav", "header", "footer"]):
             continue
-        href = up.urljoin(base_url, a["href"])
-        
+        href = _select_row_act_link(r, base_url)
+        if not href or href in seen_hrefs:
+            continue
+        seen_hrefs.add(href)
+
         # Scorporiamo la riga nelle sue celle (<td>)
         tds = r.find_all("td")
-        
+
         titolo_val = ""
         oggetto_val = ""
         ufficio_val = ""
@@ -42,31 +115,25 @@ def parse_list_page(html: str, base_url: str) -> Tuple[List[AlboItem], Optional[
         tipologia_val = None
 
         if len(tds) >= 4:
-            # Estraiamo il testo pulito da ogni colonna
             colonne = [td.get_text(separator=" ", strip=True) for td in tds]
             row_text = " ".join(colonne)
-            
-            # 1. L'Oggetto è quasi sempre la colonna con più testo
+
             oggetto_val = max(colonne, key=len)
             titolo_val = oggetto_val[:150] + ("..." if len(oggetto_val) > 150 else "")
-            
-            # 2. Pulizia dell'Ufficio
+
             for col in colonne:
                 if "Ufficio" in col or "Area" in col or "Settore" in col:
                     ufficio_val = col.replace("|", "").strip()
                     break
-                    
-            # 3. Estrazione Data (cerchiamo formato GG/MM/AAAA)
+
             m_data = DATA_RX.search(row_text) or re.search(r"\b(\d{2}/\d{2}/\d{4})\b", row_text)
             if m_data:
                 data_val = m_data.group(1) if len(m_data.groups()) == 1 else m_data.group(2)
-                
-            # 4. Estrazione Numero (cerchiamo es. "123 / 2025" o "N. 123")
+
             m_num = re.search(r"\b(\d+)\s*/\s*20\d{2}\b", row_text) or NUM_RX.search(row_text)
             if m_num:
                 numero_val = m_num.group(1) if len(m_num.groups()) == 1 else m_num.group(2)
-                
-            # 5. Tipologia
+
             from .utils import infer_tipologia_from_url
             tipologia_val = infer_tipologia_from_url(href)
             if not tipologia_val:
@@ -75,12 +142,10 @@ def parse_list_page(html: str, base_url: str) -> Tuple[List[AlboItem], Optional[
                     tip_val = m_tip.group(1).capitalize()
                     tipologia_val = "Determinazione" if tip_val == "Determina" else tip_val
         else:
-            # Fallback per righe anomale senza colonne standard
             row_text = " ".join((r.get_text(separator=" | ") or "").split())
             oggetto_val = re.sub(r"\bVai\b", "", row_text, flags=re.I).strip(" |")
             titolo_val = oggetto_val[:150]
 
-        # Creiamo il record pulito
         item = AlboItem(
             page_url=base_url,
             titolo=titolo_val if titolo_val else "Senza titolo",
@@ -93,18 +158,18 @@ def parse_list_page(html: str, base_url: str) -> Tuple[List[AlboItem], Optional[
         )
         items.append(item)
 
-    # Link "successivo" per la paginazione
-    a_next = soup.find("a", rel=lambda v: v and "next" in v.lower())
-    if a_next and a_next.get("href"):
+    # Link "successivo" per la paginazione (ignora href javascript:/#)
+    a_next = soup.find("a", rel=lambda v: v and "next" in (v.lower() if isinstance(v, str) else " ".join(v).lower()))
+    if a_next and _is_usable_href(a_next.get("href", "")):
         return items, up.urljoin(base_url, a_next["href"])
 
-    for c in soup.find_all("a", string=re.compile(r"(successiva|successivo|pagina successiva|avanti|>)", re.I)):
-        if c.get("href"):
+    for c in soup.find_all("a", string=re.compile(r"(successiva|successivo|pagina successiva|avanti|prossima)", re.I)):
+        if _is_usable_href(c.get("href", "")):
             return items, up.urljoin(base_url, c["href"])
 
     for a in soup.select("a"):
         txt = (a.get_text() or "").strip()
-        if txt in (">", "»", ">>") and a.get("href"):
+        if txt in (">", "»", ">>") and _is_usable_href(a.get("href", "")):
             return items, up.urljoin(base_url, a["href"])
 
     from .utils import guess_next_url
