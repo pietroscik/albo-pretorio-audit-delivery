@@ -244,6 +244,8 @@ def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List
         low = u.lower()
         if not u or low.startswith(("javascript:", "mailto:", "#")):
             return
+        if "doc.php" in low and "&info" in low:
+            return
         if low.endswith((".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico")):
             return
         full = _up.urljoin(base_url, u)
@@ -255,7 +257,7 @@ def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List
     for m in re.finditer(r'href\s*=\s*["\']([^"\']+)["\']', text, re.IGNORECASE):
         href = m.group(1).strip()
         low = href.lower()
-        if any(p in low for p in ("getdoc.php", "mc_attachment.php", ".pdf", ".p7m")):
+        if any(p in low for p in ("getdoc.php", "doc.php", "mc_attachment.php", ".pdf", ".p7m")):
             _add(href, is_high=True)
         elif "download" in low:
             _add(href, is_high=False)

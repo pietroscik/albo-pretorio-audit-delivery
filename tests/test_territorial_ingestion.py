@@ -575,13 +575,17 @@ def test_openweb_csrf_handshake_and_scarica_link():
 
     scarica_html = b"""
     <html><body>
+      <a href="/openweb/portal/doc.php?id=albo|id|12925|2026121817:39:42|ALLEGATO|8162">Documento principale</a>
+      <a href="/openweb/portal/doc.php?id=albo|id|12925|2026121817:39:42|ALLEGATO|8162&info">Info</a>
       <div>Link per il download: <a href="/openweb/pratiche/allegati.php?id=123&CSRF=abc">Scarica</a></div>
     </body></html>
     """
     urls = _extract_pdf_urls_from_detail_html(
-        scarica_html, "https://servizi.comune.baiano.av.it/openweb/albo/albo_dettagli_full.php?id=1"
+        scarica_html, "https://servizi.comune.baiano.av.it/openweb/albo/albo_dettagli.php?id=8162"
     )
-    assert urls and urls[0].endswith("/openweb/pratiche/allegati.php?id=123&CSRF=abc")
+    assert any("doc.php?id=albo|id|12925" in u for u in urls)
+    assert all("&info" not in u for u in urls)
+    assert any(u.endswith("/openweb/pratiche/allegati.php?id=123&CSRF=abc") for u in urls)
 
 
 

@@ -229,6 +229,9 @@ def url_doc_name(url: str) -> str:
     return os.path.basename(pu.path)
 
 def looks_like_attachment(href: str, label: str = "") -> bool:
+    href_low = (href or "").lower()
+    if "doc.php" in href_low:
+        return "&info" not in href_low
     name = url_doc_name(href).lower()
     text = (label or "").lower()
     

@@ -240,27 +240,28 @@ class HalleyAdapter(BaseAdapter):
 
         allegati = []
         
-        # Cerca link specifici di Halleyweb che potrebbero essere allegati
+        # Cerca link specifici di Halleyweb / OpenWeb che potrebbero essere allegati
         for a in soup.find_all("a", href=True):
             href = a["href"]
+            href_low = href.lower()
             label = " ".join(a.get_text().split())
-            
-            # Controlla se è un allegato secondo la nostra logica
-            if looks_like_attachment(href, label):
+
+            # Salta le pagine informative OpenWeb (&info) che restituiscono HTML invece del PDF
+            if "doc.php" in href_low and "&info" in href_low:
+                continue
+
+            if looks_like_attachment(href, label) or "doc.php" in href_low:
                 allegati.append(up.urljoin(base_url, href))
             elif 'halleyweb' in base_url.lower():
-                # Logica specifica per Halleyweb
                 if any(keyword in label.lower() for keyword in ['documento', 'allegato', 'scarica', 'pdf']):
                     allegati.append(up.urljoin(base_url, href))
-                elif 'javascript:' in href.lower():
-                    # Estrai eventuali URL da onclick se il link è javascript:
+                elif 'javascript:' in href_low:
                     onclick = a.get('onclick', '')
                     if onclick:
-                        # Cerca possibili URL nei parametri onclick
-                        matches = re.findall(r"['\"]([^'\"]*(?:getdoc|download|pdf)[^'\"]*\.(?:php|pdf|doc|docx|zip|p7m))['\"]", onclick, re.I)
+                        matches = re.findall(r"['\"]([^'\"]*(?:getdoc|mc_attachment|download|pdf)[^'\"]*\.(?:php|pdf|doc|docx|zip|p7m))['\"]", onclick, re.I)
                         for match in matches:
                             allegati.append(up.urljoin(base_url, match))
-        
+
         # Rimuovi duplicati
         seen = set()
         unique_allegati = []
@@ -268,8 +269,12 @@ class HalleyAdapter(BaseAdapter):
             if url not in seen:
                 seen.add(url)
                 unique_allegati.append(url)
-        
+
         return ogg, uff, unique_allegati
+
+    def parse_detail_page(self, html: str, base_url: str) -> Tuple[Optional[str], Optional[str], List[str]]:
+        """Alias pubblico per `parse_detail_page_with_requests`."""
+        return self.parse_detail_page_with_requests(html, base_url)
 
     async def scrape_details_and_download(
         self,
@@ -297,7 +302,7 @@ class HalleyAdapter(BaseAdapter):
 
             resp = await asyncio.to_thread(sess.get, item.dettaglio_url, timeout=timeout_s)
             if resp.ok:
-                ogg, uff, allegati = self.parse_detail_page(resp.text, item.dettaglio_url)
+                ogg, uff, allegati = self.parse_detail_page_with_requests(resp.text, item.dettaglio_url)
                 item.oggetto = ogg or item.oggetto
                 item.ufficio = uff or item.ufficio
                 item.allegati = allegati
@@ -308,6 +313,7 @@ class HalleyAdapter(BaseAdapter):
                         if not att_resp.ok:
                             continue
                         body = att_resp.content
+                        final_resp = att_resp
                         head_low = body[:1500].lstrip().lower()
                         is_html = (
                             head_low.startswith(b"<!doctype html")
@@ -315,7 +321,6 @@ class HalleyAdapter(BaseAdapter):
                             or b"var openweb_csrf" in head_low
                         )
                         if is_html:
-                            # Pagina intermedia OpenWeb ("Dettagli file ... Link per il download -> Scarica")
                             from delibere_comunali.ingestion.level1_worker import (
                                 _extract_pdf_urls_from_detail_html,
                             )
@@ -326,13 +331,23 @@ class HalleyAdapter(BaseAdapter):
                                 r2 = await asyncio.to_thread(sess.get, cand, timeout=timeout_s)
                                 if r2.ok and r2.content[:1024].lstrip().startswith(b"%PDF-"):
                                     resolved_body = r2.content
+                                    final_resp = r2
                                     att_url = cand
                                     break
                             if resolved_body is None:
                                 continue
                             body = resolved_body
 
-                        fname = url_doc_name(att_url) or f"allegato_{idx}.pdf"
+                        # Ricava nome file reale da Content-Disposition se presente (es. OpenWeb doc.php)
+                        fname = ""
+                        cd = final_resp.headers.get("Content-Disposition", "")
+                        m_cd = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', cd, re.I)
+                        if m_cd:
+                            fname = up.unquote(m_cd.group(1).strip())
+                        if not fname or fname.lower() in ("doc.php", "getdoc.php", "mc_attachment.php"):
+                            m_id = re.search(r"id=(\d+)", item.dettaglio_url)
+                            act_id = m_id.group(1) if m_id else "atto"
+                            fname = f"atto_{act_id}_{idx}.pdf"
                         fname = re.sub(r'[<>:"/\\|?*]', "_", fname)
                         if not fname.lower().endswith((".pdf", ".p7m")):
                             fname += ".pdf"
