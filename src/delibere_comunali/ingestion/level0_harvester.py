@@ -274,14 +274,44 @@ def _parse_metadata_from_html(html: str, base_url: str) -> List[Dict[str, Any]]:
     return records
 
 
+def _extract_openweb_csrf_token(html: str) -> Optional[str]:
+    """Estrae il token `openweb_csrf` o `CSRF=` dall'HTML iniziale dei portali OpenWeb."""
+    import re as _re
+
+    if not html:
+        return None
+    for pat in (
+        r"openweb_csrf\s*=\s*['\"]([A-Za-z0-9_-]+)['\"]",
+        r"CSRF=([A-Za-z0-9_-]+)",
+        r'name=["\']CSRF["\'][^>]*value=["\']([A-Za-z0-9_-]+)["\']',
+    ):
+        m = _re.search(pat, html, _re.IGNORECASE)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _build_openweb_csrf_url(url: str, csrf: str) -> str:
+    pu = up.urlparse(url)
+    qs = up.parse_qs(pu.query, keep_blank_values=True)
+    qs["CSRF"] = [csrf]
+    qs.setdefault("tabella_albo[page]", ["1"])
+    qs.setdefault("tabella_albo[start]", ["1"])
+    new_q = up.urlencode(qs, doseq=True, safe="[]")
+    return up.urlunparse((pu.scheme, pu.netloc, pu.path, pu.params, new_q, pu.fragment))
+
+
 async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
-    """Fetcher HTTP asincrono (usa `aiohttp` se presente, altrimenti `urllib` in thread)."""
+    """Fetcher HTTP asincrono con handshake CSRF automatico nella stessa sessione per portali OpenWeb."""
     headers = {
         "User-Agent": (
             "AlboPretorioRegTechBot/2.0 "
             "(Osservatorio Territoriale Trasparenza PA; +https://github.com/pietroscik/albo-pretorio-audit-delivery)"
         )
     }
+    url_low = (url or "").lower()
+    is_openweb = ("openweb" in url_low or "albo_pretorio_full" in url_low) and "csrf=" not in url_low
+
     try:
         import aiohttp
 
@@ -289,12 +319,39 @@ async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
         async with aiohttp.ClientSession(timeout=client_timeout, headers=headers) as session:
             async with session.get(url) as resp:
                 resp.raise_for_status()
-                return await resp.text(errors="replace")
+                html = await resp.text(errors="replace")
+            if is_openweb and "albo_dettagli" not in html.lower():
+                csrf = _extract_openweb_csrf_token(html)
+                if csrf:
+                    csrf_url = _build_openweb_csrf_url(url, csrf)
+                    async with session.get(csrf_url) as resp2:
+                        if resp2.status < 400:
+                            html2 = await resp2.text(errors="replace")
+                            if html2:
+                                return html2
+            return html
     except ImportError:
+        import http.cookiejar
+
         def _sync_get() -> str:
+            cj = http.cookiejar.CookieJar()
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read().decode("utf-8", errors="replace")
+            with opener.open(req, timeout=timeout) as resp:
+                html = resp.read().decode("utf-8", errors="replace")
+            if is_openweb and "albo_dettagli" not in html.lower():
+                csrf = _extract_openweb_csrf_token(html)
+                if csrf:
+                    csrf_url = _build_openweb_csrf_url(url, csrf)
+                    req2 = urllib.request.Request(csrf_url, headers=headers)
+                    try:
+                        with opener.open(req2, timeout=timeout) as resp2:
+                            html2 = resp2.read().decode("utf-8", errors="replace")
+                            if html2:
+                                return html2
+                    except Exception:
+                        pass
+            return html
 
         return await asyncio.to_thread(_sync_get)
 

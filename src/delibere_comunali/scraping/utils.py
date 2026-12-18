@@ -376,9 +376,12 @@ def page_url(page: int, step: int = 15, csrf: Optional[str] = None, base_url: st
 
 def extract_csrf(html: str, final_url: str = "") -> Optional[str]:
     for source in (final_url, html or ""):
-        m = re.search(r"CSRF=([A-Za-z0-9]+)", source)
+        m = re.search(r"CSRF=([A-Za-z0-9_-]+)", source)
         if m:
             return m.group(1)
+        m_js = re.search(r"openweb_csrf\s*=\s*['\"]([A-Za-z0-9_-]+)['\"]", source, re.I)
+        if m_js:
+            return m_js.group(1)
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html or "", "html.parser")
     field = soup.find("input", attrs={"name": "CSRF"})
