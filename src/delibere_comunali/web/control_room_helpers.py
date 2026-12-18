@@ -400,3 +400,103 @@ def load_ente_rows_from_store(
     except Exception:
         return []
 
+
+def build_evidentiary_dossier_html(
+    title: str,
+    subtitle: str,
+    summary_kpis: Dict[str, Any],
+    atti_rows: List[Dict[str, Any]],
+) -> str:
+    """
+    Genera un Dossier Probatorio HTML auto-contenuto, pronto stampa/PDF (Ctrl+P),
+    con impronta SHA-256 del dossier e tabella completa delle citazioni e hash PDF.
+    """
+    import hashlib
+    import html as _html
+    from datetime import datetime, timezone
+
+    generated_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    esc = _html.escape
+
+    kpi_cards = "".join(
+        f'<div class="kpi"><div class="kpi-label">{esc(str(k))}</div>'
+        f'<div class="kpi-val">{esc(str(v))}</div></div>'
+        for k, v in summary_kpis.items()
+    )
+
+    tr_rows = []
+    for idx, r in enumerate(atti_rows, start=1):
+        imp = r.get("importo_max")
+        imp_str = f"€ {float(imp):,.2f}" if imp is not None else "-"
+        sha = str(r.get("pdf_sha256") or "")[:16]
+        url = str(r.get("dettaglio_url") or "")
+        url_cell = (
+            f'<a href="{esc(url)}" target="_blank">Fonte</a>'
+            if url.lower().startswith(("http://", "https://"))
+            else esc(url[:40])
+        )
+        tr_rows.append(
+            "<tr>"
+            f"<td>{idx}</td>"
+            f"<td>{esc(str(r.get('nome_comune') or r.get('comune') or ''))}</td>"
+            f"<td>{esc(str(r.get('data_pubblicazione') or ''))}</td>"
+            f"<td>{esc(str(r.get('tipologia') or ''))}</td>"
+            f"<td><code>{esc(str(r.get('cig') or ''))}</code></td>"
+            f"<td><code>{esc(str(r.get('piva') or ''))}</code></td>"
+            f"<td style='text-align:right;white-space:nowrap'>{esc(imp_str)}</td>"
+            f"<td>{esc(str(r.get('oggetto') or '')[:140])}</td>"
+            f"<td><code>{esc(sha)}</code></td>"
+            f"<td>{url_cell}</td>"
+            "</tr>"
+        )
+
+    body_material = f"{title}|{subtitle}|{generated_at}|{len(atti_rows)}|" + "|".join(
+        str(r.get("atto_uid") or r.get("pdf_sha256") or "") for r in atti_rows
+    )
+    dossier_sha = hashlib.sha256(body_material.encode("utf-8", errors="ignore")).hexdigest()
+
+    return f"""<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>{esc(title)}</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #1e293b; margin: 28px; line-height: 1.45; }}
+  h1 {{ font-size: 22px; margin: 0 0 4px 0; color: #0f172a; }}
+  .sub {{ color: #475569; font-size: 13px; margin-bottom: 18px; }}
+  .meta {{ background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 14px; font-size: 12px; margin-bottom: 18px; }}
+  .kpis {{ display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }}
+  .kpi {{ flex: 1 1 150px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; }}
+  .kpi-label {{ font-size: 11px; text-transform: uppercase; color: #64748b; }}
+  .kpi-val {{ font-size: 18px; font-weight: 700; color: #0f172a; margin-top: 2px; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
+  th, td {{ border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }}
+  th {{ background: #f1f5f9; font-weight: 600; }}
+  code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }}
+  @media print {{ body {{ margin: 12px; }} a {{ color: #0f172a; text-decoration: none; }} }}
+</style>
+</head>
+<body>
+  <h1>{esc(title)}</h1>
+  <div class="sub">{esc(subtitle)}</div>
+  <div class="meta">
+    <strong>Generato (UTC):</strong> {esc(generated_at)} &nbsp;|&nbsp;
+    <strong>Atti inclusi:</strong> {len(atti_rows)} &nbsp;|&nbsp;
+    <strong>Impronta Dossier SHA-256:</strong> <code>{esc(dossier_sha)}</code>
+  </div>
+  <div class="kpis">{kpi_cards}</div>
+  <table>
+    <thead>
+      <tr>
+        <th>#</th><th>Comune</th><th>Data</th><th>Tipologia</th><th>CIG</th>
+        <th>P.IVA</th><th>Importo</th><th>Oggetto</th><th>SHA-256 PDF</th><th>Fonte</th>
+      </tr>
+    </thead>
+    <tbody>
+      {''.join(tr_rows) or '<tr><td colspan="10">Nessun atto collegato.</td></tr>'}
+    </tbody>
+  </table>
+</body>
+</html>"""
+
+

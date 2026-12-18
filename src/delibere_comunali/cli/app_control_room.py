@@ -626,6 +626,43 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
                 tot_evitato = sum(float(x.get("double_counting_evitato", 0.0)) for x in fascicoli_view)
                 st.metric("Double-Counting Evitato (Importo Lordo − Netto)", f"€ {tot_evitato:,.2f}")
                 st.dataframe(pd.DataFrame(fascicoli_view), use_container_width=True)
+
+                cig_opts = [f"{x['cig']} — {x['comune']} (€ {x['importo_fascicolo']:,.2f})" for x in fascicoli_view[:100]]
+                sel_cig_idx = st.selectbox(
+                    "📄 Esporta Dossier Probatorio Fascicolo CIG (HTML pronto stampa/PDF)",
+                    range(len(cig_opts)),
+                    format_func=lambda i: cig_opts[i],
+                    key="sel_dossier_cig",
+                )
+                chosen_f = fascicoli_view[sel_cig_idx]
+                from delibere_comunali.web.control_room_helpers import build_evidentiary_dossier_html
+
+                all_ext_for_dossier = t_store.get_extracted_atti(
+                    provincia=prov_filter, regione=reg_filter, nome_comune=comune_scope
+                )
+                cig_atti = [
+                    r for r in all_ext_for_dossier
+                    if (r.get("cig") or "").strip().upper() == chosen_f["cig"]
+                    and (r.get("nome_comune") or "") == chosen_f["comune"]
+                ]
+                dossier_html = build_evidentiary_dossier_html(
+                    title=f"Dossier Probatorio CIG {chosen_f['cig']} — Comune di {chosen_f['comune']}",
+                    subtitle=f"Beneficiario: {chosen_f.get('beneficiario_norm') or 'N/D'} | P.IVA: {chosen_f.get('piva') or 'N/D'}",
+                    summary_kpis={
+                        "CIG": chosen_f["cig"],
+                        "Atti Collegati": chosen_f["atti_collegati"],
+                        "Importo Netto": f"€ {chosen_f['importo_fascicolo']:,.2f}",
+                        "Double-Counting Evitato": f"€ {chosen_f['double_counting_evitato']:,.2f}",
+                    },
+                    atti_rows=cig_atti,
+                )
+                st.download_button(
+                    label=f"📥 Scarica Dossier CIG {chosen_f['cig']} (HTML/PDF)",
+                    data=dossier_html.encode("utf-8"),
+                    file_name=f"dossier_cig_{chosen_f['cig']}.html",
+                    mime="text/html",
+                    key="dl_dossier_cig",
+                )
             else:
                 st.info("Nessun fascicolo con CIG rilevato nell'ambito selezionato.")
 
@@ -639,6 +676,47 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
             st.subheader("Concentrazione Fornitori Multi-Comune (chiave P.IVA / Beneficiario)")
             if sup_view:
                 st.dataframe(pd.DataFrame(sup_view), use_container_width=True)
+
+                sup_opts = [
+                    f"{s.get('piva') or 'NO-PIVA'} — {s['beneficiario_norm']} ({s['comuni_count']} comuni, € {s['total_spend']:,.2f})"
+                    for s in sup_view[:60]
+                ]
+                sel_sup_idx = st.selectbox(
+                    "📄 Esporta Dossier Probatorio Fornitore Cross-Ente (HTML pronto stampa/PDF)",
+                    range(len(sup_opts)),
+                    format_func=lambda i: sup_opts[i],
+                    key="sel_dossier_sup",
+                )
+                chosen_s = sup_view[sel_sup_idx]
+                from delibere_comunali.web.control_room_helpers import build_evidentiary_dossier_html
+
+                all_ext_sup = t_store.get_extracted_atti(
+                    provincia=prov_filter, regione=reg_filter, nome_comune=comune_scope
+                )
+                sup_piva = (chosen_s.get("piva") or "").strip()
+                sup_atti = [
+                    r for r in all_ext_sup
+                    if (sup_piva and (r.get("piva") or "").strip() == sup_piva)
+                    or (not sup_piva and (r.get("beneficiario_norm") or "").strip() == chosen_s["beneficiario_norm"])
+                ]
+                sup_html = build_evidentiary_dossier_html(
+                    title=f"Dossier Fornitore Cross-Ente — {chosen_s['beneficiario_norm']}",
+                    subtitle=f"Chiave: {chosen_s['supplier_key']} | Comuni: {', '.join(chosen_s.get('comuni', []))}",
+                    summary_kpis={
+                        "Comuni Coinvolti": chosen_s["comuni_count"],
+                        "Atti Totali": chosen_s["atti_count"],
+                        "Spesa Netta Territoriale": f"€ {chosen_s['total_spend']:,.2f}",
+                        "Spesa Lorda Atti": f"€ {chosen_s.get('gross_spend', chosen_s['total_spend']):,.2f}",
+                    },
+                    atti_rows=sup_atti,
+                )
+                st.download_button(
+                    label=f"📥 Scarica Dossier Fornitore ({chosen_s.get('piva') or chosen_s['beneficiario_norm'][:20]})",
+                    data=sup_html.encode("utf-8"),
+                    file_name=f"dossier_fornitore_{(chosen_s.get('piva') or 'benef').replace(' ', '_')}.html",
+                    mime="text/html",
+                    key="dl_dossier_sup",
+                )
             else:
                 st.info("Nessun fornitore condiviso rilevato nell'ambito selezionato.")
 
