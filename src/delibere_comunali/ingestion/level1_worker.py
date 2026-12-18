@@ -195,6 +195,22 @@ async def _default_bytes_fetch(url: str, timeout: float = 25.0) -> bytes:
         return await asyncio.to_thread(_sync_get)
 
 
+def is_html_error_bytes(payload: bytes) -> bool:
+    """Rileva pagine HTML/JS di errore (es. OpenWeb CSRF/JS) restituite al posto di un PDF."""
+    if not payload:
+        return True
+    head = payload[:1500].lstrip()
+    if head.startswith(b"%PDF-"):
+        return False
+    low = head.lower()
+    return (
+        low.startswith(b"<!doctype html")
+        or low.startswith(b"<html")
+        or b"var openweb_csrf" in low
+        or b"si devono abilitare i javascript" in low
+    )
+
+
 def _select_pdf_url(atto_row: Dict[str, Any]) -> str:
     allegati_raw = atto_row.get("allegati_json") or "[]"
     try:
@@ -246,6 +262,10 @@ class Level1Worker:
         async with semaphore:
             try:
                 pdf_bytes = await self._download(url)
+                if is_html_error_bytes(pdf_bytes):
+                    self.store.update_ingestion_status(uid, "invalid_html_stub")
+                    return {"outcome": "failed", "uid": uid, "error": "Risposta HTML di errore al posto del PDF"}
+
                 sha256 = hashlib.sha256(pdf_bytes).hexdigest()
 
                 # Deduplica binaria globale: riusa entità se PDF identico già processato
@@ -282,8 +302,16 @@ class Level1Worker:
                     self.store.update_ingestion_status(uid, "needs_ocr_low_prio")
                     return {"outcome": "low_prio_scan", "uid": uid}
 
+                from delibere_comunali.ingestion.document_classifier_v2 import classify_document_v2
+
+                cls_v2 = classify_document_v2(
+                    text,
+                    metadata_tipologia=atto.get("tipologia", ""),
+                    metadata_oggetto=atto.get("oggetto", ""),
+                    metadata_date=atto.get("data_pubblicazione", ""),
+                )
                 entities = extract_structured_entities_fast(
-                    text, doc_type=atto.get("tipologia", "")
+                    text, doc_type=cls_v2.doc_type or atto.get("tipologia", "")
                 )
                 self.store.save_extraction_result(
                     {

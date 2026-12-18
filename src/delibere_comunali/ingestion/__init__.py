@@ -10,6 +10,12 @@ Architettura v2 di ingestion territoriale a 3 livelli (Regolatore / SupTech):
 - Store Territoriale (`territorial_store`): SQLite WAL unificato (portabile su PostgreSQL).
 """
 
+from delibere_comunali.ingestion.document_classifier_v2 import (
+    DocumentClassificationV2,
+    classify_document_v2,
+    extract_clean_oggetto,
+    extract_iso_date,
+)
 from delibere_comunali.ingestion.level0_harvester import (
     ComuneTarget,
     HarvestResult,
@@ -20,6 +26,7 @@ from delibere_comunali.ingestion.level1_worker import (
     Level1BatchResult,
     Level1Worker,
     extract_structured_entities_fast,
+    is_html_error_bytes,
     normalize_beneficiario,
 )
 from delibere_comunali.ingestion.level2_ocr_worker import (
@@ -40,6 +47,7 @@ from delibere_comunali.ingestion.triage import TriageDecision, TriageLevel, tria
 
 __all__ = [
     "ComuneTarget",
+    "DocumentClassificationV2",
     "HarvestResult",
     "Level0Harvester",
     "Level1BatchResult",
@@ -52,8 +60,12 @@ __all__ = [
     "TriageDecision",
     "TriageLevel",
     "build_federated_knowledge_graph",
+    "classify_document_v2",
+    "extract_clean_oggetto",
+    "extract_iso_date",
     "extract_structured_entities_fast",
     "import_local_data_dir",
+    "is_html_error_bytes",
     "normalize_beneficiario",
     "run_territorial_audit",
     "select_target_page_indices",
