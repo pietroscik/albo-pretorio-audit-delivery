@@ -548,6 +548,7 @@ def test_openweb_csrf_handshake_and_scarica_link():
     from delibere_comunali.ingestion.level0_harvester import (
         _build_openweb_csrf_url,
         _extract_openweb_csrf_token,
+        _openweb_corrente_fallback_url,
     )
     from delibere_comunali.ingestion.level1_worker import _extract_pdf_urls_from_detail_html
 
@@ -563,7 +564,14 @@ def test_openweb_csrf_handshake_and_scarica_link():
         token,
     )
     assert "CSRF=fcf16b2e6e7502e58b0182cd7a25e6ee" in url
-    assert "tabella_albo[page]=1" in url
+    assert "tabella_albo[start]=0" in url
+    assert "submit=Cerca" in url
+    assert (
+        _openweb_corrente_fallback_url(
+            "https://servizi.comune.avella.av.it/openweb/albo/albo_pretorio_full.php"
+        )
+        == "https://servizi.comune.avella.av.it/openweb/albo/albo_pretorio.php"
+    )
 
     scarica_html = b"""
     <html><body>

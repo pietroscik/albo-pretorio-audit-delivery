@@ -599,6 +599,21 @@ class AlboScraper:
             if not items and not next_url:
                 items, next_url = parse_list_page(html, current_url)
 
+            if not items and visited_pages == 0 and "albo_pretorio_full.php" in current_url.lower():
+                pu_fb = up.urlparse(current_url)
+                corrente_url = up.urlunparse((
+                    pu_fb.scheme,
+                    pu_fb.netloc,
+                    pu_fb.path.replace("albo_pretorio_full.php", "albo_pretorio.php"),
+                    "",
+                    "",
+                    "",
+                ))
+                if corrente_url not in visited_urls:
+                    self.log(f"[fallback] OpenWeb storico vuoto, provo albo corrente: {corrente_url}")
+                    current_url = corrente_url
+                    continue
+
             if not items:
                 self.log("[stop] nessun atto trovato nella pagina corrente")
                 break
