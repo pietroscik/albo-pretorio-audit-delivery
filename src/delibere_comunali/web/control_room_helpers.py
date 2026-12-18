@@ -10,6 +10,7 @@ Helper testabili per la Control Room Streamlit (`app_control_room.py`):
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -121,22 +122,43 @@ def compute_municipality_benchmarks(
             params,
         ).fetchall()
 
+        ext_clauses = ["1 = 1"]
+        ext_params: List[Any] = []
+        if provincia:
+            ext_clauses.append("UPPER(e.provincia) = UPPER(?)")
+            ext_params.append(provincia.strip())
+        if regione:
+            ext_clauses.append("LOWER(e.regione) = LOWER(?)")
+            ext_params.append(regione.strip())
+        ext_where = " AND ".join(ext_clauses)
+
         ext_rows = conn.execute(
             f"""
             SELECT
-                codice_istat,
-                pdf_sha256,
-                cig,
-                piva,
-                iban,
-                importo_max
-            FROM atti_estratti
-            WHERE {where_sql}
+                e.codice_istat,
+                e.pdf_sha256,
+                e.cig,
+                e.piva,
+                e.iban,
+                e.importo_max,
+                COALESCE(m.tipologia, '') AS tipologia,
+                COALESCE(m.oggetto, '') AS oggetto
+            FROM atti_estratti e
+            LEFT JOIN atti_metadati m ON m.atto_uid = e.atto_uid
+            WHERE {ext_where}
             """,
-            params,
+            ext_params,
         ).fetchall()
 
-    # Aggregazione anti-double-counting per Comune (dedup pdf_sha256 + max(importo_max) per CIG + cap <= 50M€)
+    # Aggregazione anti-double-counting per Comune:
+    # dedup pdf_sha256 + max per CIG + esclusione atti macro-bilancio senza CIG + dedup (piva, importo)
+    budget_re = re.compile(
+        r"(?:stato\s+patrimoniale|bilancio\s+di\s+previsione|rendiconto|conto\s+consuntivo|"
+        r"\bdup\b|documento\s+unico\s+di\s+programmazione|accordo\s+per\s+la\s+coesione|"
+        r"fondo\s+di\s+rotazione|variazione\s+(?:al\s+)?bilancio|piano\s+economico\s+finanziario|"
+        r"tariffe\s+tari|aliquote\s+imu)",
+        re.IGNORECASE,
+    )
     ext_by_istat: Dict[str, Dict[str, Any]] = {}
     by_istat_raw: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for r in ext_rows:
@@ -145,7 +167,8 @@ def compute_municipality_benchmarks(
     for istat, items in by_istat_raw.items():
         seen_shas = set()
         cig_bucket_max: Dict[str, float] = {}
-        non_cig_amounts: List[float] = []
+        cig_amounts_by_piva: Dict[str, set] = defaultdict(set)
+        non_cig_candidates: List[Tuple[str, float, str]] = []
         pivas = set()
         atti_cig = 0
         atti_iban = 0
@@ -176,10 +199,30 @@ def compute_municipality_benchmarks(
             if cig:
                 if cig not in cig_bucket_max or val > cig_bucket_max[cig]:
                     cig_bucket_max[cig] = val
+                if piva:
+                    cig_amounts_by_piva[piva].add(round(val, 2))
             else:
-                non_cig_amounts.append(val)
+                ctx_txt = f"{it.get('tipologia') or ''} {it.get('oggetto') or ''}"
+                if budget_re.search(ctx_txt):
+                    continue
+                # Atti >5M€ senza CIG e senza P.IVA sono tipicamente bilanci/fondi regionali
+                if not piva and val > 5_000_000.0:
+                    continue
+                non_cig_candidates.append((piva, val, ctx_txt))
 
-        spesa_netta = round(sum(cig_bucket_max.values()) + sum(non_cig_amounts), 2)
+        seen_non_cig_pairs = set()
+        non_cig_total = 0.0
+        for piva, val, _ in non_cig_candidates:
+            rval = round(val, 2)
+            if piva and rval in cig_amounts_by_piva.get(piva, ()):
+                continue
+            pair = (piva, rval)
+            if pair in seen_non_cig_pairs:
+                continue
+            seen_non_cig_pairs.add(pair)
+            non_cig_total += val
+
+        spesa_netta = round(sum(cig_bucket_max.values()) + non_cig_total, 2)
         ext_by_istat[istat] = {
             "atti_estratti": len(items),
             "spesa_totale": spesa_netta,

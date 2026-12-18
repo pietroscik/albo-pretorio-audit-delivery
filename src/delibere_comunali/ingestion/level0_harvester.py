@@ -120,10 +120,140 @@ def _is_nav_noise(oggetto: str, url: str) -> bool:
     return False
 
 
+def _parse_halley_gridev_xml(xml_text: str, base_url: str) -> List[Dict[str, Any]]:
+    """
+    Parsa l'XML dhtmlxGrid restituito da `mc_gridev_messi_datigrid.php` (Halleyweb)
+    nel formato `<rows><row id="..."><cell>...</cell>...</row></rows>`.
+    """
+    import re as _re
+    import xml.etree.ElementTree as ET
+
+    if not xml_text or "<row" not in xml_text.lower():
+        return []
+
+    rows_data: List[tuple[str, List[str]]] = []
+    try:
+        # Alcuni portali Halley emettono `&` non escapati dentro le celle XML
+        safe_xml = _re.sub(r"&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)", "&amp;", xml_text.strip())
+        root = ET.fromstring(safe_xml)
+        for row_el in root.findall(".//row"):
+            rid = (row_el.attrib.get("id") or "").strip()
+            cells = ["".join(c.itertext()).strip() for c in row_el.findall("cell")]
+            if rid or any(cells):
+                rows_data.append((rid, cells))
+    except Exception:
+        # Fallback regex robusto per XML malformato
+        for m in _re.finditer(r'<row[^>]*\bid=["\']([^"\']+)["\'][^>]*>(.*?)</row>', xml_text, _re.I | _re.S):
+            rid = m.group(1).strip()
+            cells = [
+                _re.sub(r"<[^>]+>", " ", c).strip()
+                for c in _re.findall(r"<cell[^>]*>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</cell>", m.group(2), _re.I | _re.S)
+            ]
+            rows_data.append((rid, cells))
+
+    results: List[Dict[str, Any]] = []
+    seen_urls = set()
+    for rid, raw_cells in rows_data:
+        clean_cells = [" ".join(_re.sub(r"<[^>]+>", " ", c).split()) for c in raw_cells if c and c.strip()]
+        if not clean_cells and not rid:
+            continue
+        row_text = " | ".join(clean_cells)
+        dettaglio_url = up.urljoin(base_url, f"mc_gridev_dettaglio.php?x=&id_pubbl={rid}") if rid else ""
+        if not dettaglio_url or dettaglio_url in seen_urls:
+            continue
+        seen_urls.add(dettaglio_url)
+
+        m_date = _re.search(r"\b(\d{2}/\d{2}/20\d{2}|20\d{2}-\d{2}-\d{2})\b", row_text)
+        m_num = _re.search(r"\b(?:n\.?|nr\.?)\s*(\d+(?:/20\d{2})?)\b", row_text, _re.I)
+        if not m_num and clean_cells and _re.fullmatch(r"\d+(?:/20\d{2})?", clean_cells[0]):
+            numero = clean_cells[0]
+        else:
+            numero = m_num.group(1) if m_num else rid
+
+        m_tip = _re.search(
+            r"\b(determinazion[ei]|determina|deliberazion[ei]|delibera|liquidazion[ei]|ordinanza|decreto|avviso|bando)\b",
+            row_text,
+            _re.I,
+        )
+        tipologia = m_tip.group(1).title() if m_tip else ""
+        # L'oggetto è tipicamente la cella più lunga e descrittiva
+        oggetto = max(clean_cells, key=len) if clean_cells else row_text
+        if _is_nav_noise(oggetto, dettaglio_url):
+            continue
+
+        results.append(
+            {
+                "numero_atto": numero,
+                "data_pubblicazione": m_date.group(1) if m_date else "",
+                "tipologia": tipologia,
+                "oggetto": oggetto[:300],
+                "dettaglio_url": dettaglio_url,
+                "allegati": [],
+            }
+        )
+    return results
+
+
+def _extract_next_page_url(html: str, base_url: str) -> Optional[str]:
+    """Individua il link alla pagina successiva nei portali OpenWeb / Halleyweb / ZF."""
+    import re as _re
+
+    if not html or "<a" not in html.lower():
+        return None
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        base_clean = (base_url or "").split("#")[0]
+        for m in _re.finditer(r'<a([^>]*)>(.*?)</a>', html, _re.I | _re.S):
+            attrs, inner = m.group(1), m.group(2)
+            hm = _re.search(r'href\s*=\s*["\']([^"\']+)["\']', attrs, _re.I)
+            if not hm:
+                continue
+            href = hm.group(1).strip()
+            if not href or href.startswith(("#", "javascript:", "mailto:")):
+                continue
+            txt = " ".join(_re.sub(r"<[^>]+>", " ", inner).split()).lower()
+            attrs_low = attrs.lower()
+            if (
+                'rel="next"' in attrs_low
+                or "rel='next'" in attrs_low
+                or "next" in attrs_low
+                or txt in ("successiva", "pagina successiva", "avanti", "»", ">", "next")
+                or "successiv" in attrs_low
+            ):
+                cand = up.urljoin(base_url, href)
+                if cand.split("#")[0] != base_clean and not _re.search(r"(?:privacy|cookie|login)", cand, _re.I):
+                    return cand
+        return None
+
+    soup = BeautifulSoup(html, "html.parser")
+    base_clean = (base_url or "").split("#")[0]
+    for a in soup.find_all("a", href=True):
+        href = str(a["href"]).strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        txt = " ".join(a.get_text(" ", strip=True).split()).lower()
+        rel = " ".join(a.get("rel") or []).lower() if isinstance(a.get("rel"), list) else str(a.get("rel") or "").lower()
+        cls = " ".join(a.get("class") or []).lower() if isinstance(a.get("class"), list) else str(a.get("class") or "").lower()
+        title = str(a.get("title") or "").lower()
+        is_next = (
+            "next" in rel
+            or "next" in cls
+            or txt in ("successiva", "pagina successiva", "avanti", "»", ">", "next")
+            or "successiv" in title
+            or "avanti" in title
+        )
+        if is_next:
+            cand = up.urljoin(base_url, href)
+            if cand.split("#")[0] != base_clean and not _re.search(r"(?:privacy|cookie|login)", cand, _re.I):
+                return cand
+    return None
+
+
 def _parse_openweb_or_halley_links(html: str, base_url: str) -> List[Dict[str, Any]]:
     """
     Parser leggero stdlib/BS4 per portali OpenWeb (`albo_dettagli_full.php`, `getDoc.php`)
-    e Halleyweb (`mc_p_dettaglio.php`) quando la tabella generica non cattura le righe.
+    e Halleyweb (`mc_p_dettaglio.php`, `mc_gridev_dettaglio.php`) quando la tabella generica non cattura le righe.
     """
     import re as _re
 
@@ -134,7 +264,7 @@ def _parse_openweb_or_halley_links(html: str, base_url: str) -> List[Dict[str, A
         results: List[Dict[str, Any]] = []
         seen_urls = set()
         for m in _re.finditer(
-            r'<a[^>]+href=["\']([^"\']*(?:albo_dettagli|mc_p_dettaglio|getdoc\.php|dettaglio_atto|visualizza_atto)[^"\']*)["\'][^>]*>(.*?)</a>',
+            r'<a[^>]+href=["\']([^"\']*(?:albo_dettagli|mc_p_dettaglio|mc_gridev_dettaglio|getdoc\.php|dettaglio_atto|visualizza_atto)[^"\']*)["\'][^>]*>(.*?)</a>',
             html or "",
             _re.IGNORECASE | _re.DOTALL,
         ):
@@ -175,6 +305,7 @@ def _parse_openweb_or_halley_links(html: str, base_url: str) -> List[Dict[str, A
             for pat in (
                 "albo_dettagli",
                 "mc_p_dettaglio",
+                "mc_gridev_dettaglio",
                 "getdoc.php",
                 "doc.php",
                 "dettaglio_atto",
@@ -225,11 +356,15 @@ def _parse_openweb_or_halley_links(html: str, base_url: str) -> List[Dict[str, A
 
 def _parse_metadata_and_next(html: str, base_url: str) -> tuple[List[Dict[str, Any]], Optional[str]]:
     """Restituisce `(records, next_url)` per la paginazione di Livello 0."""
+    head_low = (html or "").lstrip()[:300].lower()
+    if head_low.startswith("<?xml") or "<rows" in head_low:
+        return _parse_halley_gridev_xml(html, base_url), None
+
     next_url: Optional[str] = None
     normalized: List[Dict[str, Any]] = []
     base_low = (base_url or "").lower()
     is_known_portal = any(
-        k in base_low for k in ("openweb", "halleyweb", "mc_p_ricerca", "mc_gridev_messi", "albo_pretorio_full")
+        k in base_low for k in ("openweb", "halleyweb", "mc_p_ricerca", "mc_gridev_messi", "albo_pretorio_full", "zf/index.php")
     )
 
     try:
@@ -265,6 +400,9 @@ def _parse_metadata_and_next(html: str, base_url: str) -> tuple[List[Dict[str, A
             normalized = portal_rows
     elif not normalized:
         normalized = _parse_openweb_or_halley_links(html, base_url)
+
+    if not next_url:
+        next_url = _extract_next_page_url(html, base_url)
 
     return normalized, next_url
 
@@ -335,93 +473,190 @@ def _halleyweb_zf_fallback_url(url: str, html: str) -> Optional[str]:
     return up.urljoin(url, m.group(1).strip()) if m else None
 
 
-async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
-    """Fetcher HTTP asincrono con handshake CSRF + fallback albo_pretorio.php (OpenWeb) e ZF determine (Halleyweb)."""
+async def _fetch_aiohttp_with_url(
+    url: str,
+    session: Any,
+    timeout: float = 20.0,
+) -> tuple[str, str]:
+    """Esegue GET con handshake OpenWeb CSRF/corrente e fallback Halleyweb gridev/storico/ZF."""
+    url_low = (url or "").lower()
+    is_openweb = ("openweb" in url_low or "albo_pretorio_full" in url_low) and "csrf=" not in url_low
+
+    # 1. Halleyweb gridev (`mc_gridev_messi.php`): legge direttamente l'XML dhtmlxGrid
+    if "halleyweb.com" in url_low and "mc_gridev_messi.php" in url_low:
+        for grid_rel in ("mc_gridev_messi_datigrid.php?x=", "mc_gridev_messi_datigrid.php?sto=1&x="):
+            grid_url = up.urljoin(url, grid_rel)
+            try:
+                async with session.get(grid_url) as r_grid:
+                    if r_grid.status < 400:
+                        g_txt = await r_grid.text(errors="replace")
+                        if g_txt and "<row" in g_txt.lower():
+                            return g_txt, str(r_grid.url)
+            except Exception:
+                continue
+
+    async with session.get(url) as resp:
+        resp.raise_for_status()
+        html = await resp.text(errors="replace")
+        eff_url = str(resp.url)
+
+    # 2. OpenWeb CSRF + fallback albo_pretorio.php
+    if is_openweb and "albo_dettagli" not in html.lower():
+        csrf = _extract_openweb_csrf_token(html)
+        if csrf:
+            csrf_url = _build_openweb_csrf_url(eff_url, csrf)
+            async with session.get(csrf_url) as resp2:
+                if resp2.status < 400:
+                    html2 = await resp2.text(errors="replace")
+                    if html2 and "albo_dettagli" in html2.lower():
+                        return html2, str(resp2.url)
+        corrente_url = _openweb_corrente_fallback_url(eff_url)
+        if corrente_url:
+            async with session.get(corrente_url) as resp3:
+                if resp3.status < 400:
+                    html3 = await resp3.text(errors="replace")
+                    if html3 and "albo_dettagli" in html3.lower():
+                        return html3, str(resp3.url)
+                    csrf3 = _extract_openweb_csrf_token(html3)
+                    if csrf3:
+                        csrf3_url = _build_openweb_csrf_url(corrente_url, csrf3)
+                        async with session.get(csrf3_url) as resp3b:
+                            if resp3b.status < 400:
+                                html3b = await resp3b.text(errors="replace")
+                                if html3b and "albo_dettagli" in html3b.lower():
+                                    return html3b, str(resp3b.url)
+
+    # 3. Halleyweb mc_p_ricerca.php: se l'albo corrente è vuoto, prova Storico (`sto=1`), poi gridev, poi ZF
+    if "halleyweb.com" in eff_url.lower() and "mc_p_ricerca" in eff_url.lower() and "mc_p_dettaglio" not in html.lower():
+        if "sto=1" not in eff_url.lower():
+            sto_url = up.urljoin(eff_url, "mc_p_ricerca.php?servizio=&sto=1")
+            try:
+                async with session.get(sto_url) as r_sto:
+                    if r_sto.status < 400:
+                        h_sto = await r_sto.text(errors="replace")
+                        if h_sto and "mc_p_dettaglio" in h_sto.lower():
+                            return h_sto, str(r_sto.url)
+            except Exception:
+                pass
+        for grid_rel in ("mc_gridev_messi_datigrid.php?x=", "mc_gridev_messi_datigrid.php?sto=1&x="):
+            grid_url = up.urljoin(eff_url, grid_rel)
+            try:
+                async with session.get(grid_url) as r_grid:
+                    if r_grid.status < 400:
+                        g_txt = await r_grid.text(errors="replace")
+                        if g_txt and "<row" in g_txt.lower():
+                            return g_txt, str(r_grid.url)
+            except Exception:
+                continue
+        zf_url = _halleyweb_zf_fallback_url(eff_url, html)
+        if zf_url:
+            try:
+                async with session.get(zf_url) as resp_zf:
+                    if resp_zf.status < 400:
+                        html_zf = await resp_zf.text(errors="replace")
+                        if html_zf:
+                            return html_zf, str(resp_zf.url)
+            except Exception:
+                pass
+
+    return html, eff_url
+
+
+async def _default_http_fetch_with_url(
+    url: str,
+    timeout: float = 20.0,
+    session: Any = None,
+) -> tuple[str, str]:
+    """Fetcher HTTP asincrono che restituisce `(html_o_xml, effective_url)`."""
     headers = {
         "User-Agent": (
             "AlboPretorioRegTechBot/2.0 "
             "(Osservatorio Territoriale Trasparenza PA; +https://github.com/pietroscik/albo-pretorio-audit-delivery)"
         )
     }
-    url_low = (url or "").lower()
-    is_openweb = ("openweb" in url_low or "albo_pretorio_full" in url_low) and "csrf=" not in url_low
 
     try:
         import aiohttp
 
+        if session is not None:
+            return await _fetch_aiohttp_with_url(url, session, timeout=timeout)
         client_timeout = aiohttp.ClientTimeout(total=timeout)
-        async with aiohttp.ClientSession(timeout=client_timeout, headers=headers) as session:
-            async with session.get(url) as resp:
-                resp.raise_for_status()
-                html = await resp.text(errors="replace")
-            if is_openweb and "albo_dettagli" not in html.lower():
-                csrf = _extract_openweb_csrf_token(html)
-                if csrf:
-                    csrf_url = _build_openweb_csrf_url(url, csrf)
-                    async with session.get(csrf_url) as resp2:
-                        if resp2.status < 400:
-                            html2 = await resp2.text(errors="replace")
-                            if html2 and "albo_dettagli" in html2.lower():
-                                return html2
-                corrente_url = _openweb_corrente_fallback_url(url)
-                if corrente_url:
-                    async with session.get(corrente_url) as resp3:
-                        if resp3.status < 400:
-                            html3 = await resp3.text(errors="replace")
-                            if html3 and "albo_dettagli" in html3.lower():
-                                return html3
-            zf_url = _halleyweb_zf_fallback_url(url, html)
-            if zf_url:
-                async with session.get(zf_url) as resp_zf:
-                    if resp_zf.status < 400:
-                        html_zf = await resp_zf.text(errors="replace")
-                        if html_zf:
-                            return html_zf
-            return html
+        async with aiohttp.ClientSession(timeout=client_timeout, headers=headers) as own_session:
+            return await _fetch_aiohttp_with_url(url, own_session, timeout=timeout)
     except ImportError:
         import http.cookiejar
 
-        def _sync_get() -> str:
+        def _sync_get() -> tuple[str, str]:
             cj = http.cookiejar.CookieJar()
             opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+            url_low = (url or "").lower()
+            is_openweb = ("openweb" in url_low or "albo_pretorio_full" in url_low) and "csrf=" not in url_low
+
+            if "halleyweb.com" in url_low and "mc_gridev_messi.php" in url_low:
+                for grid_rel in ("mc_gridev_messi_datigrid.php?x=", "mc_gridev_messi_datigrid.php?sto=1&x="):
+                    grid_url = up.urljoin(url, grid_rel)
+                    try:
+                        with opener.open(urllib.request.Request(grid_url, headers=headers), timeout=timeout) as rg:
+                            gt = rg.read().decode("utf-8", errors="replace")
+                            if gt and "<row" in gt.lower():
+                                return gt, rg.geturl()
+                    except Exception:
+                        continue
+
             req = urllib.request.Request(url, headers=headers)
             with opener.open(req, timeout=timeout) as resp:
                 html = resp.read().decode("utf-8", errors="replace")
+                eff_url = resp.geturl()
+
             if is_openweb and "albo_dettagli" not in html.lower():
                 csrf = _extract_openweb_csrf_token(html)
                 if csrf:
-                    csrf_url = _build_openweb_csrf_url(url, csrf)
-                    req2 = urllib.request.Request(csrf_url, headers=headers)
+                    csrf_url = _build_openweb_csrf_url(eff_url, csrf)
                     try:
-                        with opener.open(req2, timeout=timeout) as resp2:
-                            html2 = resp2.read().decode("utf-8", errors="replace")
-                            if html2 and "albo_dettagli" in html2.lower():
-                                return html2
+                        with opener.open(urllib.request.Request(csrf_url, headers=headers), timeout=timeout) as r2:
+                            h2 = r2.read().decode("utf-8", errors="replace")
+                            if h2 and "albo_dettagli" in h2.lower():
+                                return h2, r2.geturl()
                     except Exception:
                         pass
-                corrente_url = _openweb_corrente_fallback_url(url)
+                corrente_url = _openweb_corrente_fallback_url(eff_url)
                 if corrente_url:
-                    req3 = urllib.request.Request(corrente_url, headers=headers)
                     try:
-                        with opener.open(req3, timeout=timeout) as resp3:
-                            html3 = resp3.read().decode("utf-8", errors="replace")
-                            if html3 and "albo_dettagli" in html3.lower():
-                                return html3
+                        with opener.open(urllib.request.Request(corrente_url, headers=headers), timeout=timeout) as r3:
+                            h3 = r3.read().decode("utf-8", errors="replace")
+                            if h3 and "albo_dettagli" in h3.lower():
+                                return h3, r3.geturl()
                     except Exception:
                         pass
-            zf_url = _halleyweb_zf_fallback_url(url, html)
-            if zf_url:
-                try:
-                    req_zf = urllib.request.Request(zf_url, headers=headers)
-                    with opener.open(req_zf, timeout=timeout) as resp_zf:
-                        html_zf = resp_zf.read().decode("utf-8", errors="replace")
-                        if html_zf:
-                            return html_zf
-                except Exception:
-                    pass
-            return html
+
+            if "halleyweb.com" in eff_url.lower() and "mc_p_ricerca" in eff_url.lower() and "mc_p_dettaglio" not in html.lower():
+                if "sto=1" not in eff_url.lower():
+                    try:
+                        sto_url = up.urljoin(eff_url, "mc_p_ricerca.php?servizio=&sto=1")
+                        with opener.open(urllib.request.Request(sto_url, headers=headers), timeout=timeout) as rs:
+                            hs = rs.read().decode("utf-8", errors="replace")
+                            if hs and "mc_p_dettaglio" in hs.lower():
+                                return hs, rs.geturl()
+                    except Exception:
+                        pass
+                zf_url = _halleyweb_zf_fallback_url(eff_url, html)
+                if zf_url:
+                    try:
+                        with opener.open(urllib.request.Request(zf_url, headers=headers), timeout=timeout) as rzf:
+                            hzf = rzf.read().decode("utf-8", errors="replace")
+                            if hzf:
+                                return hzf, rzf.geturl()
+                    except Exception:
+                        pass
+            return html, eff_url
 
         return await asyncio.to_thread(_sync_get)
+
+
+async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
+    """Wrapper retrocompatibile che restituisce solo il corpo HTML/XML."""
+    html, _ = await _default_http_fetch_with_url(url, timeout=timeout)
+    return html
 
 
 class Level0Harvester:
@@ -449,6 +684,12 @@ class Level0Harvester:
             return await self.fetcher(url)
         return await _default_http_fetch(url, timeout=self.timeout)
 
+    async def _fetch_with_url(self, url: str, session: Any = None) -> tuple[str, str]:
+        await self.rate_limiter.acquire(url)
+        if self.fetcher is not None:
+            return await self.fetcher(url), url
+        return await _default_http_fetch_with_url(url, timeout=self.timeout, session=session)
+
     async def _harvest_one(
         self,
         target: ComuneTarget,
@@ -460,21 +701,44 @@ class Level0Harvester:
                 visited_urls = set()
                 current_url: Optional[str] = target.url_albo_pretorio
 
-                for page_idx in range(self.max_pages):
-                    if not current_url or current_url in visited_urls:
-                        break
-                    visited_urls.add(current_url)
+                aio_session = None
+                if self.fetcher is None:
                     try:
-                        html = await self._fetch(current_url)
-                    except Exception:
-                        if page_idx == 0:
-                            raise
-                        break
-                    page_items, next_url = _parse_metadata_and_next(html, current_url)
-                    if not page_items and page_idx > 0:
-                        break
-                    raw_items.extend(page_items)
-                    current_url = next_url
+                        import aiohttp
+
+                        aio_session = aiohttp.ClientSession(
+                            timeout=aiohttp.ClientTimeout(total=self.timeout),
+                            headers={
+                                "User-Agent": (
+                                    "AlboPretorioRegTechBot/2.0 "
+                                    "(Osservatorio Territoriale Trasparenza PA; "
+                                    "+https://github.com/pietroscik/albo-pretorio-audit-delivery)"
+                                )
+                            },
+                        )
+                    except ImportError:
+                        aio_session = None
+
+                try:
+                    for page_idx in range(self.max_pages):
+                        if not current_url or current_url in visited_urls:
+                            break
+                        visited_urls.add(current_url)
+                        try:
+                            html, eff_url = await self._fetch_with_url(current_url, session=aio_session)
+                        except Exception:
+                            if page_idx == 0:
+                                raise
+                            break
+                        visited_urls.add(eff_url)
+                        page_items, next_url = _parse_metadata_and_next(html, eff_url)
+                        if not page_items and page_idx > 0:
+                            break
+                        raw_items.extend(page_items)
+                        current_url = next_url
+                finally:
+                    if aio_session is not None:
+                        await aio_session.close()
                 enriched: List[Dict[str, Any]] = []
                 l1_count = 0
                 l2_count = 0
