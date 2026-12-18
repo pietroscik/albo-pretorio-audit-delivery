@@ -249,7 +249,10 @@ def import_local_data_dir(
 
                 uid = hashlib.sha256(f"{codice_istat}|local_txt|{tf.name}".encode("utf-8")).hexdigest()
                 text_sha = hashlib.sha256(raw_text.encode("utf-8", errors="ignore")).hexdigest()
-                tip_inf = _infer_tipologia_from_stem(tf.stem)
+                from delibere_comunali.ingestion.document_classifier_v2 import classify_document_v2
+
+                cls_v2 = classify_document_v2(raw_text, filename=tf.name)
+                tip_inf = cls_v2.doc_type
                 ent = extract_structured_entities_fast(raw_text, doc_type=tip_inf)
 
                 txt_meta_batch.append(
@@ -260,14 +263,14 @@ def import_local_data_dir(
                         "provincia": provincia,
                         "regione": regione,
                         "numero_atto": tf.stem[:40],
-                        "data_pubblicazione": "",
+                        "data_pubblicazione": cls_v2.extracted_date,
                         "tipologia": tip_inf,
-                        "oggetto": tf.stem,
+                        "oggetto": cls_v2.extracted_oggetto,
                         "dettaglio_url": str(tf),
                         "allegati": [],
-                        "triage_level": 1,
-                        "triage_score": 30,
-                        "triage_reason": "local_text_import",
+                        "triage_level": 2 if cls_v2.is_key_document else 1,
+                        "triage_score": 65 if cls_v2.is_key_document else 20,
+                        "triage_reason": cls_v2.key_doc_category,
                         "ingestion_status": "parsed_l1",
                     }
                 )

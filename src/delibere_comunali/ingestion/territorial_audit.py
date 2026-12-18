@@ -81,7 +81,19 @@ def run_territorial_audit(
 
         oggetto_lower = (r.get("oggetto") or "").lower()
         tip_lower = (r.get("tipologia") or "").lower()
-        is_budget_or_plan = any(
+        cat_upper = (r.get("triage_reason") or "").upper()
+        is_non_procurement_cat = cat_upper in {
+            "BILANCIO_E_PROGRAMMAZIONE",
+            "REGOLAMENTI_E_GOVERNANCE",
+            "PERSONALE_E_CONCORSI",
+            "AMMINISTRATIVO_MINORE",
+        } or tip_lower in {
+            "attestazione pubblicazione",
+            "stato civile / matrimonio",
+            "bilancio / contabilità",
+            "regolamento / statuto",
+        }
+        is_budget_or_plan = is_non_procurement_cat or any(
             kw in oggetto_lower or kw in tip_lower
             for kw in _NON_PROCUREMENT_KEYWORDS
         )
