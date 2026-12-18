@@ -70,6 +70,8 @@ PRECOMPILED_IMPORTI_REGEX = [
     re.compile(r"(?i)(?:impegno|liquidazione|accredito|pagamento|spesa|onorario|compens[o|i])\s+(?:n\.?\s*\d+\s*)?(?:€\s*|\s+di\s+)?[\d]{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})"),
     re.compile(r"(?i)(?:per\s+un\s+importo|per\s+l[’']?importo|importo\s+di|importo\s+a|importo\s+lordo|importo\s+netto)\s*[:=]?\s*€?\s*[\d]{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})"),
     re.compile(r"(?i)(?:approvare|autorizzare)\s+l[’']?importo\s+di\s+€?\s*[\d]{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})"),
+    re.compile(r"(?i)(?:€|EUR|euro)\s*\d{1,3}(?:\.\d{3})*,\d{2}\b"),
+    re.compile(r"(?i)\b\d{1,3}(?:\.\d{3})*,\d{2}\s*(?:€|(?:EUR|euro)\b)"),
     re.compile(r"(?i)€\s*[\d]{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})\s*(?:per|a|al|nell[’']?ambito|di|del)"),
     re.compile(r"(?i)[\d]{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})\s*(?:euro|€|EUR)\s+(?:per|a|al|di|del)"),
     re.compile(r"(?i)IVA\s+(?:inclusa|esclusa)\s*[:=]?\s*€?\s*[\d]{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})"),

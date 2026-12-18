@@ -82,3 +82,30 @@ def test_import_local_data_dir_multi_municipality_end_to_end(tmp_path: Path):
     rag = TerritorialHybridRAG(store=store)
     hits = rag.search("02275820641", provincia="AV", limit=5)
     assert len(hits) == 2
+
+
+def test_local_importer_skips_legacy_albo_download_and_html_stubs(tmp_path: Path):
+    data_dir = tmp_path / "data"
+    # Legacy root `data/albo_download/` deve essere ignorata come finto comune
+    legacy = data_dir / "albo_download"
+    legacy.mkdir(parents=True)
+    (legacy / "albo_metadati.csv").write_text("numero,oggetto\n1,Legacy\n", encoding="utf-8")
+
+    # Comune valido con 1 testo reale + 1 HTML error stub OpenWeb
+    av_texts = data_dir / "avella" / "albo_download" / "texts"
+    av_texts.mkdir(parents=True)
+    (av_texts / "atto_01_VistoContabile_1.txt").write_text(
+        "VISTO CONTABILE Impegno 330 € 2.069,18 CIG 9318326DDD P.IVA 01430581213",
+        encoding="utf-8",
+    )
+    (av_texts / "Altro_02_stub.txt").write_text(
+        'servizi.comune.avella.av.it Per la completa fruizione del sito si devono abilitare i JavaScript. var openweb_csrf = "abc";',
+        encoding="utf-8",
+    )
+
+    store = TerritorialStore(tmp_path / "t.db")
+    rep = import_local_data_dir(store=store, data_dir=data_dir, mapping_csv=None, index_fts=False)
+    assert rep.enti_found == 1
+    assert "Albo Download" not in rep.per_ente
+    assert rep.texts_extracted == 1
+

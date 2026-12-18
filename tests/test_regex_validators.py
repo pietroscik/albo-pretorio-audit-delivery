@@ -105,3 +105,19 @@ def test_cross_entity_audit_matches_same_piva_even_with_different_supplier_names
 
     kg = build_federated_knowledge_graph(store, provincia="AV")
     assert kg["stats"]["piva_count"] == 1
+
+
+def test_tabular_euro_amounts_in_visto_contabile():
+    """Tabular amounts like '€ 2.069,18' and '15.085,20 €' without trailing prepositions must be extracted."""
+    from delibere_comunali.patterns.albo_patterns import extract_importi
+
+    sample = (
+        "N. Impegno Definitivo Importo Impegno N. Sub-impegno "
+        "330 € 2.069,18 0 € 0,00 € 0,00 Creditore Denominazione: SO.GE.R.T. "
+        "Altro importo tabellare 15.085,20 € e EUR 4.250,00."
+    )
+    vals = extract_importi(sample, doc_type="unknown")
+    assert 2069.18 in vals
+    assert 15085.2 in vals
+    assert 4250.0 in vals
+
