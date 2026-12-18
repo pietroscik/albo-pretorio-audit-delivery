@@ -449,3 +449,29 @@ def test_level0_parse_openweb_halley_and_filter_nav_noise():
     assert "Affidamento diretto" in rows[0]["oggetto"]
     assert rows[0]["dettaglio_url"].endswith("albo_dettagli_full.php?id=5902")
 
+
+def test_pdfium_lock_and_non_pdf_header_guard():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from delibere_comunali.ingestion.level1_worker import (
+        _PDFIUM_LOCK as L1_LOCK,
+        _default_native_pdf_text,
+    )
+    from delibere_comunali.ingestion.level2_ocr_worker import (
+        _PDFIUM_LOCK as L2_LOCK,
+        _default_targeted_ocr,
+    )
+
+    assert L1_LOCK is L2_LOCK
+    assert _default_native_pdf_text(b"") == ""
+    assert _default_native_pdf_text(b"<html><body>Not a PDF</body></html>") == ""
+    assert _default_targeted_ocr(b"") == ""
+    assert _default_targeted_ocr(b"PK\x03\x04not_a_pdf") == ""
+
+    # Concurrent multi-threaded invocations must never race or crash
+    payloads = [b"<html>stub</html>", b"", b"%PDF-1.4\n%%EOF"] * 4
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_default_native_pdf_text, payloads))
+    assert len(results) == len(payloads)
+    assert all(isinstance(r, str) for r in results)
+

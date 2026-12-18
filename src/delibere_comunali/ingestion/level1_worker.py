@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -154,20 +155,32 @@ def extract_structured_entities_fast(text: str, doc_type: str = "") -> Dict[str,
     }
 
 
+_PDFIUM_LOCK = threading.Lock()
+
+
 def _default_native_pdf_text(pdf_bytes: bytes) -> str:
-    """Estrae testo nativo da PDF in memoria usando `pypdfium2` (senza OCR)."""
+    """Estrae testo nativo da PDF in memoria usando `pypdfium2` (thread-safe via `_PDFIUM_LOCK`)."""
+    if not pdf_bytes or not pdf_bytes[:1024].lstrip().startswith(b"%PDF-"):
+        return ""
     try:
         import pypdfium2 as pdfium
 
-        doc = pdfium.PdfDocument(pdf_bytes)
-        parts: List[str] = []
-        for idx in range(len(doc)):
-            page = doc[idx]
-            textpage = page.get_textpage()
-            parts.append(textpage.get_text_range() or "")
-            textpage.close()
-            page.close()
-        doc.close()
+        with _PDFIUM_LOCK:
+            doc = pdfium.PdfDocument(pdf_bytes)
+            parts: List[str] = []
+            try:
+                for idx in range(len(doc)):
+                    page = doc[idx]
+                    textpage = None
+                    try:
+                        textpage = page.get_textpage()
+                        parts.append(textpage.get_text_range() or "")
+                    finally:
+                        if textpage is not None:
+                            textpage.close()
+                        page.close()
+            finally:
+                doc.close()
         return "\n".join(parts).strip()
     except ImportError:
         return ""
