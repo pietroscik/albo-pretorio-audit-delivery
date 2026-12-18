@@ -45,14 +45,23 @@ class HalleyAdapter(BaseAdapter):
         self.platform_cache: Dict[str, bool] = {}
         
     async def initialize_browser(self):
-        """Inizializza l'istanza del browser una sola volta"""
-        if not PLAYWRIGHT_AVAILABLE:
-            raise RuntimeError("Playwright è richiesto per Halleyweb")
-            
+        """Inizializza l'istanza del browser una sola volta (chiude pulito se il binario manca)."""
+        if not PLAYWRIGHT_AVAILABLE or getattr(self, "_playwright_disabled", False):
+            raise RuntimeError("Playwright non disponibile")
+
         if self.browser_instance is None:
-            self.playwright = await async_playwright().start()
-            self.browser_instance = await self.playwright.chromium.launch(headless=True)
-        
+            pw = await async_playwright().start()
+            try:
+                self.browser_instance = await pw.chromium.launch(headless=True)
+                self.playwright = pw
+            except Exception:
+                self._playwright_disabled = True
+                try:
+                    await pw.stop()
+                except Exception:
+                    pass
+                raise
+
         if self.browser_context is None:
             self.browser_context = await self.browser_instance.new_context(accept_downloads=True)
     
@@ -279,11 +288,14 @@ class HalleyAdapter(BaseAdapter):
         if not item.dettaglio_url:
             return item, downloaded_files
 
-        # 1. Fase veloce via HTTP (OpenWeb / link diretti)
+        # 1. Fase veloce via HTTP con sessione/cookie (OpenWeb / link diretti + pagina intermedia "Scarica")
         try:
-            resp = await asyncio.to_thread(
-                requests.get, item.dettaglio_url, timeout=max(10, self.timeout // 1000)
-            )
+            if not hasattr(self, "_http_session"):
+                self._http_session = requests.Session()
+            sess = self._http_session
+            timeout_s = max(15, self.timeout // 1000)
+
+            resp = await asyncio.to_thread(sess.get, item.dettaglio_url, timeout=timeout_s)
             if resp.ok:
                 ogg, uff, allegati = self.parse_detail_page(resp.text, item.dettaglio_url)
                 item.oggetto = ogg or item.oggetto
@@ -292,15 +304,34 @@ class HalleyAdapter(BaseAdapter):
 
                 for idx, att_url in enumerate(allegati, start=1):
                     try:
-                        att_resp = await asyncio.to_thread(
-                            requests.get, att_url, timeout=max(15, self.timeout // 1000)
-                        )
+                        att_resp = await asyncio.to_thread(sess.get, att_url, timeout=timeout_s)
                         if not att_resp.ok:
                             continue
                         body = att_resp.content
-                        head_low = body[:1024].lstrip().lower()
-                        if head_low.startswith(b"<!doctype html") or head_low.startswith(b"<html") or b"var openweb_csrf" in head_low:
-                            continue
+                        head_low = body[:1500].lstrip().lower()
+                        is_html = (
+                            head_low.startswith(b"<!doctype html")
+                            or head_low.startswith(b"<html")
+                            or b"var openweb_csrf" in head_low
+                        )
+                        if is_html:
+                            # Pagina intermedia OpenWeb ("Dettagli file ... Link per il download -> Scarica")
+                            from delibere_comunali.ingestion.level1_worker import (
+                                _extract_pdf_urls_from_detail_html,
+                            )
+
+                            nested = _extract_pdf_urls_from_detail_html(body, att_resp.url or att_url)
+                            resolved_body = None
+                            for cand in nested[:3]:
+                                r2 = await asyncio.to_thread(sess.get, cand, timeout=timeout_s)
+                                if r2.ok and r2.content[:1024].lstrip().startswith(b"%PDF-"):
+                                    resolved_body = r2.content
+                                    att_url = cand
+                                    break
+                            if resolved_body is None:
+                                continue
+                            body = resolved_body
+
                         fname = url_doc_name(att_url) or f"allegato_{idx}.pdf"
                         fname = re.sub(r'[<>:"/\\|?*]', "_", fname)
                         if not fname.lower().endswith((".pdf", ".p7m")):
@@ -313,8 +344,8 @@ class HalleyAdapter(BaseAdapter):
         except Exception:
             pass
 
-        # 2. Fallback Playwright se non ha scaricato nulla via HTTP e Playwright è disponibile
-        if not downloaded_files and PLAYWRIGHT_AVAILABLE:
+        # 2. Fallback Playwright solo se HTTP non ha scaricato nulla e Playwright è realmente disponibile
+        if not downloaded_files and PLAYWRIGHT_AVAILABLE and not getattr(self, "_playwright_disabled", False):
             try:
                 downloaded_files = await self.download_attachment_with_playwright(
                     item.dettaglio_url, download_dir
