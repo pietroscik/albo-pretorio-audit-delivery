@@ -200,11 +200,15 @@ class AlboScraper:
                 else:
                     # Altrimenti generiamo la pagina OpenWeb standard usando l'URL trovato come base
                     # Ma solo se l'URL trovato sembra essere nel formato OpenWeb
-                    if 'openweb' in str(url_albo_specifico).lower() or 'mc_p_ricerca' in str(url_albo_specifico).lower():
-                        # L'URL trovato è già nel formato corretto, lo usiamo così com'è
+                    if 'openweb' in str(url_albo_specifico).lower() or 'albo_pretorio_full' in str(url_albo_specifico).lower():
+                        # Su OpenWeb allega il token CSRF recuperato nella sessione (altrimenti pagina 2+ restituisce 400)
+                        if csrf:
+                            self.current_url = page_url(page, step=step, csrf=csrf, base_url=base_url_specifico)
+                        else:
+                            self.current_url = str(url_albo_specifico)
+                    elif 'mc_p_ricerca' in str(url_albo_specifico).lower():
                         self.current_url = str(url_albo_specifico)
                     else:
-                        # Come fallback, proviamo a generare un URL OpenWeb standard usando l'host trovato
                         self.current_url = page_url(page, step=step, csrf=csrf, base_url=f"{parsed_url.scheme}://{parsed_url.netloc}/openweb/albo/albo_pretorio_full.php")
             else:
                 # Se non abbiamo un URL specifico, usiamo il comportamento standard
@@ -217,6 +221,11 @@ class AlboScraper:
                 self.max_pages = args.max_pages
         else:
             self.current_url = args.start_url
+            if self.current_url and ("openweb" in self.current_url.lower() or "albo_pretorio_full" in self.current_url.lower()) and "csrf=" not in self.current_url.lower():
+                csrf = self.bootstrap_csrf()
+                if csrf:
+                    pu = up.urlparse(self.current_url)
+                    self.current_url = page_url(1, step=args.page_step or 15, csrf=csrf, base_url=f"{pu.scheme}://{pu.netloc}{pu.path}")
             self.max_pages = args.max_pages
 
         self.delay = args.delay

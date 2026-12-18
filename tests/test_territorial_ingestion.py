@@ -544,3 +544,36 @@ def test_scraping_hardening_and_beneficiary_cleanup():
     assert next_url is None
 
 
+def test_openweb_csrf_handshake_and_scarica_link():
+    from delibere_comunali.ingestion.level0_harvester import (
+        _build_openweb_csrf_url,
+        _extract_openweb_csrf_token,
+    )
+    from delibere_comunali.ingestion.level1_worker import _extract_pdf_urls_from_detail_html
+
+    openweb_stub = (
+        '<html><script>var openweb_csrf = "fcf16b2e6e7502e58b0182cd7a25e6ee";</script>'
+        "<body>Per la completa fruizione del sito si devono abilitare i JavaScript.</body></html>"
+    )
+    token = _extract_openweb_csrf_token(openweb_stub)
+    assert token == "fcf16b2e6e7502e58b0182cd7a25e6ee"
+
+    url = _build_openweb_csrf_url(
+        "https://servizi.comune.avella.av.it/openweb/albo/albo_pretorio_full.php",
+        token,
+    )
+    assert "CSRF=fcf16b2e6e7502e58b0182cd7a25e6ee" in url
+    assert "tabella_albo[page]=1" in url
+
+    scarica_html = b"""
+    <html><body>
+      <div>Link per il download: <a href="/openweb/pratiche/allegati.php?id=123&CSRF=abc">Scarica</a></div>
+    </body></html>
+    """
+    urls = _extract_pdf_urls_from_detail_html(
+        scarica_html, "https://servizi.comune.baiano.av.it/openweb/albo/albo_dettagli_full.php?id=1"
+    )
+    assert urls and urls[0].endswith("/openweb/pratiche/allegati.php?id=123&CSRF=abc")
+
+
+

@@ -260,7 +260,15 @@ def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List
         elif "download" in low:
             _add(href, is_high=False)
 
-    # 2. Cerca onclick="window.open('mc_attachment.php?...')" o getDoc.php
+    # 2. Cerca link con testo "Scarica" (pagina intermedia "Dettagli file" di OpenWeb)
+    for m in re.finditer(
+        r'<a[^>]+href\s*=\s*["\']([^"\']+)["\'][^>]*>\s*(?:<[^>]+>\s*)*scarica\b',
+        text,
+        re.IGNORECASE,
+    ):
+        _add(m.group(1), is_high=True)
+
+    # 3. Cerca onclick="window.open('mc_attachment.php?...')" o getDoc.php
     for m in re.finditer(
         r"['\"]([^'\"]*(?:mc_attachment\.php|getDoc\.php|[^'\"]+\.pdf(?:\.p7m)?)[^'\"]*)['\"]",
         text,
