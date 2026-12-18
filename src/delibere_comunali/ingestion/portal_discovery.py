@@ -64,18 +64,33 @@ def slugify_comune(nome: str) -> str:
 
 
 def detect_adapter_from_url_and_html(url: str, html: str = "") -> Optional[str]:
-    """Identifica l'adapter canonico a partire da URL e snippet HTML (restituisce None se non è un albo valido)."""
+    """Identifica l'adapter canonico a partire da URL e snippet HTML (scarta gusci vuoti dismessi)."""
     u_low = (url or "").lower()
-    h_low = (html or "").lower()[:6000]
+    h_low = (html or "").lower()
+
+    # Su Halleyweb (`mc_p_ricerca.php` / `mc_gridev_messi.php`) molti Comuni hanno un guscio
+    # vuoto dismesso che risponde HTTP 200 con 0 atti (es. Avellino c064008): richiedi atti reali.
+    if "halleyweb.com" in u_low and ("mc_p_ricerca" in u_low or "mc_gridev_messi" in u_low):
+        has_active_acts = any(
+            sig in h_low
+            for sig in ("mc_p_dettaglio", "id_pubbl=", "mc_attachment")
+        )
+        if not has_active_acts:
+            return None
+        return "halleyweb_adapter"
+
+    if "halleyweb.com" in u_low and "atti-amministrativi" in u_low:
+        if any(sig in h_low for sig in ("dettaglio", "allegat", "numero", "oggetto", "determine", "delibere")):
+            return "halleyweb_adapter"
+        return None
 
     # Segnali positivi di un vero Albo Pretorio
     has_albo_signal = any(
-        sig in h_low or sig in u_low
+        sig in h_low[:12000] or sig in u_low
         for sig in (
             "albo pretorio",
             "albo_pretorio",
             "albo_dettagli",
-            "mc_p_ricerca",
             "mc_p_dettaglio",
             "pubblicazioni",
             "numero registro",
@@ -86,17 +101,17 @@ def detect_adapter_from_url_and_html(url: str, html: str = "") -> Optional[str]:
     if not has_albo_signal:
         return None
 
-    if "halleyweb.com" in u_low or "mc_p_ricerca" in u_low or "halleyweb" in h_low:
+    if "halleyweb.com" in u_low or "halleyweb" in h_low[:12000]:
         return "halleyweb_adapter"
-    if "openweb/albo" in u_low or "albo_pretorio_full" in u_low or "openweb" in h_low:
+    if "openweb/albo" in u_low or "albo_pretorio" in u_low or "openweb" in h_low[:12000]:
         return "halley_adapter"
-    if "maggioli" in u_low or "maggioli" in h_low or "j-serfin" in h_low or "eldasoft" in h_low:
+    if "maggioli" in u_low or "maggioli" in h_low[:12000] or "j-serfin" in h_low[:12000] or "eldasoft" in h_low[:12000]:
         return "maggioli_adapter"
-    if "asmel" in u_low or "asmecomm" in u_low or "asmel" in h_low:
+    if "asmel" in u_low or "asmecomm" in u_low or "asmel" in h_low[:12000]:
         return "asmel_adapter"
-    if "hypersic" in u_low or "sian" in u_low or "hypersic" in h_low:
+    if "hypersic" in u_low or "sian" in u_low or "hypersic" in h_low[:12000]:
         return "sian_adapter"
-    if "kibernetes" in u_low or "kibernetes" in h_low:
+    if "kibernetes" in u_low or "kibernetes" in h_low[:12000]:
         return "kibernetes_adapter"
     return "generic_adapter"
 
@@ -124,9 +139,13 @@ def build_candidate_urls(codice_istat: str, nome_comune: str, provincia: str) ->
     candidates: List[Tuple[str, str]] = []
     if istat6:
         candidates.append(("halleyweb", f"https://halleyweb.com/c{istat6}/mc/mc_p_ricerca.php"))
+        candidates.append(("halleyweb_zf", f"https://halleyweb.com/c{istat6}/zf/index.php/atti-amministrativi/determine"))
     if slug and prov:
         candidates.append(
-            ("openweb", f"https://servizi.comune.{slug}.{prov}.it/openweb/albo/albo_pretorio_full.php")
+            ("openweb", f"https://servizi.comune.{slug}.{prov}.it/openweb/albo/albo_pretorio.php")
+        )
+        candidates.append(
+            ("openweb_storico", f"https://servizi.comune.{slug}.{prov}.it/openweb/albo/albo_pretorio_full.php")
         )
         candidates.append(
             ("homepage_albo", f"https://www.comune.{slug}.{prov}.it/albo-pretorio/")
@@ -143,12 +162,12 @@ async def _default_probe(url: str, timeout: float = 8.0) -> Tuple[int, str, str]
         async with aiohttp.ClientSession(timeout=client_timeout, headers=headers) as session:
             async with session.get(url, allow_redirects=True) as resp:
                 body = await resp.text(errors="replace")
-                return int(resp.status), str(resp.url), body[:8000]
+                return int(resp.status), str(resp.url), body[:80000]
     except ImportError:
         def _sync_probe() -> Tuple[int, str, str]:
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = resp.read(8000).decode("utf-8", errors="replace")
+                body = resp.read(80000).decode("utf-8", errors="replace")
                 return int(resp.status), str(resp.geturl()), body
 
         return await asyncio.to_thread(_sync_probe)

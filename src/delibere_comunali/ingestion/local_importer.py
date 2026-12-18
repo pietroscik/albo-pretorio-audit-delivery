@@ -229,35 +229,56 @@ def import_local_data_dir(
                 store.upsert_atti_batch(meta_records)
                 ente_meta_count = len(meta_records)
 
-        # 2. Import testi estratti (`texts/*.txt`) -> entità validate + FTS5
+        # 2. Import testi estratti (`texts/*.txt`) + PDF locali privi di `.txt` (`pdf/*.pdf`) -> entità validate + FTS5
         texts_dir = albo_dir / "texts"
         pdf_dir = albo_dir / "pdf"
+        source_files: List[Tuple[Path, bool]] = []  # (path, is_pdf_direct)
+        seen_stems = set()
         if texts_dir.is_dir():
-            txt_files = sorted(texts_dir.glob("*.txt"))
+            for tf in sorted(texts_dir.glob("*.txt")):
+                source_files.append((tf, False))
+                seen_stems.add(tf.stem)
+        if pdf_dir.is_dir():
+            for pf in sorted(pdf_dir.glob("*.pdf")):
+                if pf.stem not in seen_stems:
+                    source_files.append((pf, True))
+                    seen_stems.add(pf.stem)
+
+        if source_files:
             if max_texts_per_ente is not None and max_texts_per_ente > 0:
-                txt_files = txt_files[: int(max_texts_per_ente)]
+                source_files = source_files[: int(max_texts_per_ente)]
 
             txt_meta_batch: List[Dict[str, Any]] = []
             txt_ext_payloads: List[Tuple[Dict[str, Any], str]] = []
 
-            for tf in txt_files:
-                raw_text = tf.read_text(encoding="utf-8", errors="replace")
-                if not raw_text.strip() or _is_html_error_stub(raw_text):
-                    continue
-                text_source = "local_txt"
-                # Molti .txt legacy v1 risultano troncati a 1200 caratteri prima del DISPOSITIVO:
-                # se esiste il PDF nativo corrispondente in `pdf/`, estraiamo il testo integrale.
-                if len(raw_text.strip()) <= 1250 and pdf_dir.is_dir():
-                    cand_pdf = pdf_dir / f"{tf.stem}.pdf"
-                    if cand_pdf.is_file():
-                        from delibere_comunali.ingestion.level1_worker import (
-                            _default_native_pdf_text,
-                        )
+            for tf, is_pdf_direct in source_files:
+                if is_pdf_direct:
+                    from delibere_comunali.ingestion.level1_worker import (
+                        _default_native_pdf_text,
+                    )
 
-                        pdf_txt = _default_native_pdf_text(cand_pdf.read_bytes())
-                        if len(pdf_txt) > len(raw_text):
-                            raw_text = pdf_txt
-                            text_source = "local_pdf_native"
+                    raw_text = _default_native_pdf_text(tf.read_bytes())
+                    if not raw_text.strip() or _is_html_error_stub(raw_text):
+                        continue
+                    text_source = "local_pdf_native"
+                else:
+                    raw_text = tf.read_text(encoding="utf-8", errors="replace")
+                    if not raw_text.strip() or _is_html_error_stub(raw_text):
+                        continue
+                    text_source = "local_txt"
+                    # Molti .txt legacy v1 risultano troncati a 1200 caratteri prima del DISPOSITIVO:
+                    # se esiste il PDF nativo corrispondente in `pdf/`, estraiamo il testo integrale.
+                    if len(raw_text.strip()) <= 1250 and pdf_dir.is_dir():
+                        cand_pdf = pdf_dir / f"{tf.stem}.pdf"
+                        if cand_pdf.is_file():
+                            from delibere_comunali.ingestion.level1_worker import (
+                                _default_native_pdf_text,
+                            )
+
+                            pdf_txt = _default_native_pdf_text(cand_pdf.read_bytes())
+                            if len(pdf_txt) > len(raw_text):
+                                raw_text = pdf_txt
+                                text_source = "local_pdf_native"
 
                 uid = hashlib.sha256(f"{codice_istat}|local_txt|{tf.name}".encode("utf-8")).hexdigest()
                 text_sha = hashlib.sha256(raw_text.encode("utf-8", errors="ignore")).hexdigest()
