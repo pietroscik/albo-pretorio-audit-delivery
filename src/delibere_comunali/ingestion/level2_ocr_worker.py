@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from delibere_comunali.ingestion.level0_harvester import PerDomainRateLimiter
 from delibere_comunali.ingestion.level1_worker import (
+    _PDFIUM_LOCK,
     AsyncBytesFetcher,
     _default_bytes_fetch,
     _select_pdf_url,
@@ -64,7 +65,9 @@ def select_target_page_indices(total_pages: int, max_pages: int = 4) -> List[int
 
 
 def _default_targeted_ocr(pdf_bytes: bytes, dpi: int = 180, max_pages: int = 4) -> str:
-    """Esegue OCR mirato (Tesseract `ita`) solo sulle pagine selezionate via `pypdfium2`."""
+    """Esegue OCR mirato (Tesseract `ita`) solo sulle pagine selezionate via `pypdfium2` (thread-safe)."""
+    if not pdf_bytes or not pdf_bytes[:1024].lstrip().startswith(b"%PDF-"):
+        return ""
     try:
         import pypdfium2 as pdfium
         import pytesseract
@@ -73,22 +76,29 @@ def _default_targeted_ocr(pdf_bytes: bytes, dpi: int = 180, max_pages: int = 4) 
             "pypdfium2 e pytesseract sono richiesti per Level2OCRWorker"
         ) from exc
 
-    doc = pdfium.PdfDocument(pdf_bytes)
-    try:
-        indices = select_target_page_indices(len(doc), max_pages=max_pages)
-        scale = dpi / 72.0
-        parts: List[str] = []
-        for idx in indices:
-            page = doc[idx]
-            bitmap = page.render(scale=scale)
-            pil_img = bitmap.to_pil().convert("L")
-            txt = pytesseract.image_to_string(pil_img, lang="ita") or ""
-            if txt.strip():
-                parts.append(txt.strip())
-            page.close()
-        return "\n\n".join(parts).strip()
-    finally:
-        doc.close()
+    images = []
+    with _PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(pdf_bytes)
+        try:
+            indices = select_target_page_indices(len(doc), max_pages=max_pages)
+            scale = dpi / 72.0
+            for idx in indices:
+                page = doc[idx]
+                try:
+                    bitmap = page.render(scale=scale)
+                    images.append(bitmap.to_pil().convert("L"))
+                finally:
+                    page.close()
+        finally:
+            doc.close()
+
+    # Tesseract gira fuori dal lock PDFium così l'OCR resta parallelo sui thread
+    parts: List[str] = []
+    for pil_img in images:
+        txt = pytesseract.image_to_string(pil_img, lang="ita") or ""
+        if txt.strip():
+            parts.append(txt.strip())
+    return "\n\n".join(parts).strip()
 
 
 class Level2OCRWorker:
