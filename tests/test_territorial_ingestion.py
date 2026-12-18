@@ -409,3 +409,43 @@ def test_territorial_audit_cross_entity_smurfing_shared_iban_and_federated_kg(tm
     assert kg["stats"]["comuni_count"] == 3
     assert kg["stats"]["beneficiari_count"] == 2
     assert kg["stats"]["edge_count"] > 0
+
+
+def test_level0_parse_openweb_halley_and_filter_nav_noise():
+    from delibere_comunali.ingestion.level0_harvester import (
+        _is_nav_noise,
+        _parse_openweb_or_halley_links,
+    )
+
+    assert _is_nav_noise("Home", "https://comune.sirignano.av.it/") is True
+    assert _is_nav_noise("ITA selezionata", "https://comune.sirignano.av.it/") is True
+    assert _is_nav_noise("Condivisione", "https://www.facebook.com/sharer/sharer.php?u=x") is True
+    assert _is_nav_noise("Affidamento diretto lavori stradali", "https://servizi.comune.avella.av.it/openweb/albo/albo_dettagli_full.php?id=5902") is False
+
+    try:
+        import bs4  # noqa: F401
+    except ImportError:
+        return
+
+    openweb_html = """
+    <html><body>
+      <nav><a href="/">Home</a><a href="/servizi">Servizi</a></nav>
+      <table>
+        <tr>
+          <td>23/07/2026</td>
+          <td>Determinazione n. 240/2026</td>
+          <td>Affidamento diretto servizio raccolta rifiuti</td>
+          <td><a href="albo_dettagli_full.php?id=5902">Vai</a></td>
+        </tr>
+      </table>
+    </body></html>
+    """
+    rows = _parse_openweb_or_halley_links(
+        openweb_html, "https://servizi.comune.avella.av.it/openweb/albo/albo_pretorio_full.php"
+    )
+    assert len(rows) == 1
+    assert rows[0]["data_pubblicazione"] == "23/07/2026"
+    assert rows[0]["numero_atto"] == "240/2026"
+    assert "Affidamento diretto" in rows[0]["oggetto"]
+    assert rows[0]["dettaglio_url"].endswith("albo_dettagli_full.php?id=5902")
+

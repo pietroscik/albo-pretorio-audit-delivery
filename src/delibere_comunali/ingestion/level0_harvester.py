@@ -94,31 +94,125 @@ class PerDomainRateLimiter:
             self._last_request[domain] = time.monotonic()
 
 
+_NAV_NOISE_TITLES = {
+    "home",
+    "servizi",
+    "vivere il comune",
+    "tutti gli argomenti",
+    "ita selezionata",
+    "accedi",
+    "login",
+    "privacy",
+    "cookie",
+    "contatti",
+    "mappa del sito",
+    "senza titolo",
+}
+
+
+def _is_nav_noise(oggetto: str, url: str) -> bool:
+    ogg_low = (oggetto or "").strip().lower()
+    url_low = (url or "").strip().lower()
+    if len(ogg_low) < 4 or ogg_low in _NAV_NOISE_TITLES:
+        return True
+    if any(bad in url_low for bad in ("facebook.com/sharer", "twitter.com/intent", "javascript:", "mailto:")):
+        return True
+    return False
+
+
+def _parse_openweb_or_halley_links(html: str, base_url: str) -> List[Dict[str, Any]]:
+    """
+    Parser leggero stdlib/BS4 per portali OpenWeb (`albo_dettagli_full.php`, `getDoc.php`)
+    e Halleyweb (`mc_p_dettaglio.php`) quando la tabella generica non cattura le righe.
+    """
+    import re as _re
+
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        return []
+
+    soup = BeautifulSoup(html, "html.parser")
+    results: List[Dict[str, Any]] = []
+    seen_urls = set()
+
+    for a in soup.find_all("a", href=True):
+        href_raw = str(a["href"]).strip()
+        href_low = href_raw.lower()
+        is_portal_act = any(
+            pat in href_low
+            for pat in (
+                "albo_dettagli",
+                "mc_p_dettaglio",
+                "getdoc.php",
+                "dettaglio_atto",
+                "visualizza_atto",
+            )
+        )
+        if not is_portal_act:
+            continue
+
+        full_url = up.urljoin(base_url, href_raw)
+        if full_url in seen_urls:
+            continue
+        seen_urls.add(full_url)
+
+        container = a.find_parent("tr") or a.find_parent("div") or a.find_parent("li") or a
+        row_text = " ".join(container.get_text(separator=" ", strip=True).split())
+        oggetto = _re.sub(r"\b(?:Vai|Dettagli|Scarica|Visualizza)\b", "", row_text, flags=_re.I).strip(" |-:")
+        if _is_nav_noise(oggetto, full_url):
+            continue
+
+        m_date = _re.search(r"\b(\d{2}/\d{2}/20\d{2}|20\d{2}-\d{2}-\d{2})\b", row_text)
+        m_num = _re.search(r"\b(?:n\.?|nr\.?)\s*(\d+(?:/20\d{2})?)\b", row_text, _re.I)
+        allegati = [full_url] if ("getdoc.php" in href_low or href_low.endswith(".pdf")) else []
+
+        results.append(
+            {
+                "numero_atto": m_num.group(1) if m_num else "",
+                "data_pubblicazione": m_date.group(1) if m_date else "",
+                "tipologia": "",
+                "oggetto": oggetto[:300],
+                "dettaglio_url": full_url,
+                "allegati": allegati,
+            }
+        )
+    return results
+
+
 def _parse_metadata_from_html(html: str, base_url: str) -> List[Dict[str, Any]]:
     """
-    Estrae i metadati di lista riusando `delibere_comunali.scraping.parsers.parse_list_page`.
-    Restituisce una lista normalizzata di dizionari pronti per il Triage.
+    Estrae i metadati di lista riusando `delibere_comunali.scraping.parsers.parse_list_page`
+    (unpacking corretto della tupla `(items, next_url)`) con fallback mirato per OpenWeb/Halleyweb.
     """
+    normalized: List[Dict[str, Any]] = []
     try:
         from delibere_comunali.scraping.parsers import parse_list_page
 
-        items = parse_list_page(html, base_url)
-        normalized: List[Dict[str, Any]] = []
+        parsed = parse_list_page(html, base_url)
+        items = parsed[0] if isinstance(parsed, tuple) else parsed
         for it in items:
+            ogg = (getattr(it, "oggetto", None) or getattr(it, "titolo", None) or "").strip()
+            det = (getattr(it, "dettaglio_url", None) or "").strip()
+            if _is_nav_noise(ogg, det):
+                continue
             normalized.append(
                 {
-                    "numero_atto": it.numero or "",
-                    "data_pubblicazione": it.data_pubblicazione or "",
-                    "tipologia": it.tipologia or "",
-                    "oggetto": it.oggetto or it.titolo or "",
-                    "dettaglio_url": it.dettaglio_url or "",
-                    "allegati": list(it.allegati or []),
+                    "numero_atto": getattr(it, "numero", None) or "",
+                    "data_pubblicazione": getattr(it, "data_pubblicazione", None) or "",
+                    "tipologia": getattr(it, "tipologia", None) or "",
+                    "oggetto": ogg,
+                    "dettaglio_url": det,
+                    "allegati": list(getattr(it, "allegati", None) or []),
                 }
             )
-        return normalized
     except Exception as exc:
         logger.debug("Fallback parser HTML su %s: %s", base_url, exc)
-        return []
+
+    if not normalized:
+        normalized = _parse_openweb_or_halley_links(html, base_url)
+
+    return normalized
 
 
 async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
