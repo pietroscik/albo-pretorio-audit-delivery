@@ -323,6 +323,28 @@ def _select_pdf_url(atto_row: Dict[str, Any]) -> str:
     return str(atto_row.get("dettaglio_url") or "").strip()
 
 
+def _extract_structured_html_detail_text(html_bytes: bytes) -> str:
+    """Estrae i campi strutturati (`detail-label` / `detail-value`) da schede dettaglio PA prive di PDF (es. atti scaduti Halleyweb ZF)."""
+    if not html_bytes:
+        return ""
+    text = html_bytes.decode("utf-8", errors="replace")
+    if "detail-label" not in text.lower() or "detail-value" not in text.lower():
+        return ""
+    pairs = re.findall(
+        r'class=["\'][^"\']*detail-label[^"\']*["\'][^>]*>(.*?)</div>\s*'
+        r'<div[^>]*class=["\'][^"\']*detail-value[^"\']*["\'][^>]*>(.*?)</div>',
+        text,
+        re.IGNORECASE | re.DOTALL,
+    )
+    lines: List[str] = []
+    for raw_k, raw_v in pairs:
+        k = " ".join(re.sub(r"<[^>]+>", " ", raw_k).split())
+        v = " ".join(re.sub(r"<[^>]+>", " ", raw_v).split())
+        if k and v:
+            lines.append(f"{k}: {v}")
+    return "\n".join(lines).strip()
+
+
 class Level1Worker:
     """Worker asincrono per download selettivo PDF ed estrazione testo nativo (Livello 1)."""
 
@@ -375,6 +397,28 @@ class Level1Worker:
                         except Exception:
                             continue
                 if is_html_error_bytes(pdf_bytes):
+                    # Schede dettaglio PA valide ma senza PDF (pubblicazione scaduta per privacy, es. Halleyweb ZF)
+                    detail_txt = _extract_structured_html_detail_text(pdf_bytes)
+                    if len(detail_txt) >= 30:
+                        sha256 = hashlib.sha256(detail_txt.encode("utf-8", errors="ignore")).hexdigest()
+                        entities = extract_structured_entities_fast(
+                            detail_txt, doc_type=atto.get("tipologia") or "unknown"
+                        )
+                        self.store.save_extraction_result(
+                            {
+                                "atto_uid": uid,
+                                "codice_istat": atto.get("codice_istat", ""),
+                                "nome_comune": atto.get("nome_comune", ""),
+                                "provincia": atto.get("provincia", ""),
+                                "regione": atto.get("regione", ""),
+                                "pdf_sha256": sha256,
+                                "text_source": "html_detail_no_pdf",
+                                "text_len": len(detail_txt),
+                                **entities,
+                            },
+                            new_status="parsed_l1",
+                        )
+                        return {"outcome": "parsed", "uid": uid}
                     self.store.update_ingestion_status(uid, "invalid_html_stub")
                     return {"outcome": "failed", "uid": uid, "error": "Risposta HTML di errore al posto del PDF"}
 

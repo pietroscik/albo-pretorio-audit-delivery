@@ -724,6 +724,22 @@ def test_p7m_in_memory_unwrap_and_zf_attachment_links():
     )
     assert urls and urls[0].endswith("/trasparenza/index/download?id=55")
 
+    from delibere_comunali.ingestion.level1_worker import _extract_structured_html_detail_text
+
+    expired_zf = b"""
+    <div class="row detail-row">
+      <div class="col-md-3 detail-label">Oggetto</div>
+      <div class="col-md-9 detail-value">Liquidazione straordinario elettorale</div>
+    </div>
+    <div class="row detail-row">
+      <div class="col-md-3 detail-label">Ufficio</div>
+      <div class="col-md-9 detail-value">RAGIONERIA</div>
+    </div>
+    """
+    txt = _extract_structured_html_detail_text(expired_zf)
+    assert "Oggetto: Liquidazione straordinario elettorale" in txt
+    assert "Ufficio: RAGIONERIA" in txt
+
 
 
 
