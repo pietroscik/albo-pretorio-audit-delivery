@@ -115,7 +115,51 @@ def run_territorial_audit(
                 }
             )
 
-    # 1. Concentrazione fornitori multi-comune & 2. Smurfing / sotto-soglia territoriale
+    # 1. Fascicoli Procedurali per (Comune, CIG) -> evita double-counting tra Impegno / Visto / Liquidazione
+    by_fascicolo: Dict[tuple, List[Dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        cig_val = (r.get("cig") or "").strip().upper()
+        if cig_val:
+            by_fascicolo[(r.get("codice_istat", ""), cig_val)].append(r)
+
+    fascicoli_procedurali: List[Dict[str, Any]] = []
+    for (istat_k, cig_k), f_items in by_fascicolo.items():
+        # Deduplica file identici (stesso pdf_sha256) nello stesso fascicolo
+        seen_sha = set()
+        uniq_items: List[Dict[str, Any]] = []
+        for it in f_items:
+            sha = (it.get("pdf_sha256") or "").strip()
+            if sha and sha in seen_sha:
+                continue
+            if sha:
+                seen_sha.add(sha)
+            uniq_items.append(it)
+
+        f_amounts = [float(i["importo_max"]) for i in uniq_items if i.get("importo_max") is not None]
+        imp_net = round(max(f_amounts), 2) if f_amounts else 0.0
+        imp_gross = round(sum(f_amounts), 2) if f_amounts else 0.0
+        fasi = sorted({(i.get("tipologia") or "Atto").strip() for i in uniq_items if (i.get("tipologia") or "").strip()})
+        pivas = sorted({(i.get("piva") or "").strip() for i in uniq_items if (i.get("piva") or "").strip()})
+        cups = sorted({(i.get("cup") or "").strip() for i in uniq_items if (i.get("cup") or "").strip()})
+        bens = sorted({(i.get("beneficiario_norm") or "").strip() for i in uniq_items if (i.get("beneficiario_norm") or "").strip()})
+        fascicoli_procedurali.append(
+            {
+                "comune": uniq_items[0].get("nome_comune") or istat_k,
+                "codice_istat": istat_k,
+                "cig": cig_k,
+                "cup": cups[0] if cups else "",
+                "piva": pivas[0] if pivas else "",
+                "beneficiario_norm": bens[0] if bens else "",
+                "atti_collegati": len(uniq_items),
+                "fasi": fasi,
+                "importo_fascicolo": imp_net,
+                "importo_lordo_atti": imp_gross,
+                "double_counting_evitato": round(max(0.0, imp_gross - imp_net), 2),
+            }
+        )
+    fascicoli_procedurali.sort(key=lambda x: (x["atti_collegati"], x["importo_fascicolo"]), reverse=True)
+
+    # 2. Concentrazione fornitori multi-comune & 3. Smurfing / sotto-soglia territoriale (anti-double-counting)
     cross_entity_suppliers: List[Dict[str, Any]] = []
     cross_entity_smurfing: List[Dict[str, Any]] = []
 
@@ -124,9 +168,38 @@ def run_territorial_audit(
         if len(comuni_set) < min_comuni_concentration:
             continue
 
-        amounts = [float(i["importo_max"]) for i in items if i.get("importo_max") is not None]
-        total_spend = round(sum(amounts), 2)
-        max_single = max(amounts) if amounts else 0.0
+        # Anti-double-counting:
+        # 1) Deduplica PDF binari identici (stesso pdf_sha256)
+        # 2) Dentro lo stesso (Comune, CIG) prendi max(importo_max) per non sommare Determina + Visto + Liquidazione
+        seen_shas = set()
+        cig_bucket_max: Dict[tuple, float] = {}
+        non_cig_amounts: List[float] = []
+        gross_amounts: List[float] = []
+
+        for it in items:
+            imp_raw = it.get("importo_max")
+            if imp_raw is not None:
+                gross_amounts.append(float(imp_raw))
+            sha = (it.get("pdf_sha256") or "").strip()
+            if sha:
+                if sha in seen_shas:
+                    continue
+                seen_shas.add(sha)
+            if imp_raw is None:
+                continue
+            val = float(imp_raw)
+            cig_val = (it.get("cig") or "").strip().upper()
+            if cig_val:
+                key_fc = (it.get("codice_istat") or it.get("nome_comune", ""), cig_val)
+                if key_fc not in cig_bucket_max or val > cig_bucket_max[key_fc]:
+                    cig_bucket_max[key_fc] = val
+            else:
+                non_cig_amounts.append(val)
+
+        dedup_amounts = list(cig_bucket_max.values()) + non_cig_amounts
+        total_spend = round(sum(dedup_amounts), 2)
+        gross_spend = round(sum(gross_amounts), 2)
+        max_single = max(dedup_amounts) if dedup_amounts else 0.0
         piva_val = supplier_key[5:] if supplier_key.startswith("PIVA:") else ""
         name_counts = Counter(
             (i.get("beneficiario_norm") or "").strip()
@@ -149,20 +222,22 @@ def run_territorial_audit(
             "comuni_count": len(comuni_set),
             "comuni": comuni_set,
             "atti_count": len(items),
+            "fascicoli_count": len(cig_bucket_max) + len(non_cig_amounts),
             "total_spend": total_spend,
+            "gross_spend": gross_spend,
             "max_single_amount": round(max_single, 2),
         }
         cross_entity_suppliers.append(entry)
 
-        # Sotto-soglia cross-ente: ogni singolo atto è sotto soglia, ma il totale territoriale la supera
-        if amounts and max_single < sotto_soglia_threshold and total_spend >= sotto_soglia_threshold:
+        # Sotto-soglia cross-ente: ogni singolo fascicolo/atto è sotto soglia, ma il totale netto territoriale la supera
+        if dedup_amounts and max_single < sotto_soglia_threshold and total_spend >= sotto_soglia_threshold:
             cross_entity_smurfing.append(
                 {
                     **entry,
                     "threshold": sotto_soglia_threshold,
                     "reason": (
                         f"Singoli affidamenti <= €{max_single:,.2f} (< €{sotto_soglia_threshold:,.0f}), "
-                        f"ma cumulato territoriale su {len(comuni_set)} comuni = €{total_spend:,.2f}"
+                        f"ma cumulato netto territoriale su {len(comuni_set)} comuni = €{total_spend:,.2f}"
                     ),
                 }
             )
@@ -170,7 +245,7 @@ def run_territorial_audit(
     cross_entity_suppliers.sort(key=lambda x: (x["comuni_count"], x["total_spend"]), reverse=True)
     cross_entity_smurfing.sort(key=lambda x: x["total_spend"], reverse=True)
 
-    # 3. IBAN condiviso tra denominazioni beneficiarie diverse
+    # 4. IBAN condiviso tra denominazioni beneficiarie diverse
     shared_iban_alerts: List[Dict[str, Any]] = []
     for iban, items in by_iban.items():
         distinct_benef = sorted({(i.get("beneficiario_norm") or "").strip() for i in items if (i.get("beneficiario_norm") or "").strip()})
@@ -188,6 +263,7 @@ def run_territorial_audit(
     return {
         "territorial_summary": summary,
         "extracted_atti_analyzed": len(rows),
+        "fascicoli_procedurali": fascicoli_procedurali,
         "cross_entity_suppliers": cross_entity_suppliers,
         "cross_entity_smurfing_alerts": cross_entity_smurfing,
         "shared_iban_alerts": shared_iban_alerts,

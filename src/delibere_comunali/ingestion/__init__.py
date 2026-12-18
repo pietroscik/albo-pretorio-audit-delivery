@@ -38,6 +38,11 @@ from delibere_comunali.ingestion.local_importer import (
     LocalImportReport,
     import_local_data_dir,
 )
+from delibere_comunali.ingestion.portal_discovery import (
+    DiscoveredPortal,
+    DiscoveryReport,
+    PortalDiscoveryEngine,
+)
 from delibere_comunali.ingestion.territorial_audit import (
     build_federated_knowledge_graph,
     run_territorial_audit,
@@ -47,6 +52,8 @@ from delibere_comunali.ingestion.triage import TriageDecision, TriageLevel, tria
 
 __all__ = [
     "ComuneTarget",
+    "DiscoveredPortal",
+    "DiscoveryReport",
     "DocumentClassificationV2",
     "HarvestResult",
     "Level0Harvester",
@@ -56,6 +63,7 @@ __all__ = [
     "Level2OCRWorker",
     "LocalImportReport",
     "PerDomainRateLimiter",
+    "PortalDiscoveryEngine",
     "TerritorialStore",
     "TriageDecision",
     "TriageLevel",

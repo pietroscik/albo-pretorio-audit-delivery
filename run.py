@@ -610,7 +610,8 @@ def main():
 @click.option("--limit", default=None, type=int, help="Numero massimo di comuni da processare.")
 @click.option("--max-concurrency", default=50, type=int, help="Comuni in parallelo.")
 @click.option("--delay-per-domain", default=1.0, type=float, help="Delay (s) per singolo dominio.")
-def ingest_l0(db: str, mapping: str, provincia: str, regione: str, limit: int, max_concurrency: int, delay_per_domain: float):
+@click.option("--max-pages", default=1, type=int, help="Numero massimo di pagine lista da seguire per comune.")
+def ingest_l0(db: str, mapping: str, provincia: str, regione: str, limit: int, max_concurrency: int, delay_per_domain: float, max_pages: int):
     """
     Ingestion territoriale v2 Livello 0: raccoglie in parallelo solo i metadati
     e applica il Triage (L0_SKIP / L1_NATIVE / L2_PRIORITY) senza scaricare PDF.
@@ -636,6 +637,7 @@ def ingest_l0(db: str, mapping: str, provincia: str, regione: str, limit: int, m
         store=store,
         max_concurrency=max_concurrency,
         delay_per_domain=delay_per_domain,
+        max_pages=max_pages,
     )
     res = asyncio.run(harvester.harvest_targets(targets, scope=scope))
     click.echo(
@@ -825,6 +827,50 @@ def import_local_data(data_dir: str, db: str, mapping: str, no_fts: bool, max_te
         click.echo(json.dumps(rep.per_ente, indent=2, ensure_ascii=False))
 
 
+@cli.command(name="discover-portals")
+@click.option("--mapping", default="mappatura_comuni_integrata.csv", help="CSV anagrafica comuni da aggiornare.")
+@click.option("--db", default="data/territorial.db", help="DB territoriale SQLite da sincronizzare.")
+@click.option("--provincia", default=None, help="Filtra per sigla provincia (es. AV).")
+@click.option("--regione", default=None, help="Filtra per regione (es. Campania).")
+@click.option("--limit", default=None, type=int, help="Numero max di comuni non mappati da sondare.")
+@click.option("--max-concurrency", default=15, type=int, help="Richieste di probing in parallelo.")
+@click.option("--dry-run", is_flag=True, help="Non scrive modifiche su CSV/DB.")
+def discover_portals(
+    mapping: str,
+    db: str,
+    provincia: str,
+    regione: str,
+    limit: int,
+    max_concurrency: int,
+    dry_run: bool,
+):
+    """
+    Auto-discovery asincrono dei portali Albo Pretorio (Halleyweb, OpenWeb, homepage)
+    per censire automaticamente i Comuni non ancora mappati.
+    """
+    from delibere_comunali.ingestion import PortalDiscoveryEngine, TerritorialStore
+
+    store = None if dry_run else TerritorialStore(db_path=db)
+    engine = PortalDiscoveryEngine(max_concurrency=max_concurrency)
+    rep = asyncio.run(
+        engine.discover_from_csv(
+            mapping_csv=mapping,
+            provincia=provincia,
+            regione=regione,
+            limit=limit,
+            update_csv=not dry_run,
+            store=store,
+        )
+    )
+    click.echo(
+        f"Discovery completato in {rep.duration_sec}s | "
+        f"Già mappati: {rep.already_mapped} | Sondati: {rep.checked} | "
+        f"Nuovi portali trovati: {rep.discovered}"
+    )
+    for p in rep.found:
+        click.echo(f"  + {p.codice_istat} {p.nome_comune} ({p.provincia}) -> [{p.scraper_adapter}] {p.url_albo_pretorio}")
+
+
 if __name__ == "__main__":
     # Se viene eseguito direttamente con argomenti, usa il sistema legacy
     if len(sys.argv) > 1 and sys.argv[1] not in ['-h', '--help']:
@@ -833,6 +879,7 @@ if __name__ == "__main__":
                          'analyze-topology', 'supervised-training', 'metrics-exporter', 
                          'gdpr-delete', 'privacy-report', 'control-room', 'dashboard', 'ui',
                          'ingest-l0', 'ingest-l1', 'ingest-l2', 'import-local-data',
+                         'discover-portals',
                          'territorial-status', 'territorial-audit', 'territorial-search']
         if sys.argv[1] in click_commands:
             cli()
