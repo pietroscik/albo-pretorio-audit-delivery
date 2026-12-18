@@ -120,15 +120,26 @@ def compute_atto_uid(
     oggetto: str = "",
 ) -> str:
     """Genera una chiave deterministica SHA-256 per deduplicare gli atti per ente."""
-    key_material = "|".join(
-        [
-            (codice_istat or "").strip(),
-            (dettaglio_url or "").strip(),
-            (numero_atto or "").strip(),
-            (data_pubblicazione or "").strip(),
-            (oggetto or "").strip().lower()[:200],
-        ]
-    )
+    istat = normalize_istat(codice_istat or "")
+    url_clean = (dettaglio_url or "").strip()
+    url_low = url_clean.lower()
+    # Se l'URL è un link HTTP univoco di atto (es. id_pubbl=, albo_dettagli.php?id=),
+    # ancora la chiave a (codice_istat, url) così variazioni di maiuscole/testo non creano duplicati.
+    if url_low.startswith(("http://", "https://")) and any(
+        tok in url_low
+        for tok in ("id_pubbl=", "albo_dettagli", "mc_p_dettaglio", "getdoc.php", "doc.php", "dettaglio_atto", "id=")
+    ):
+        key_material = f"{istat}|{url_clean}"
+    else:
+        key_material = "|".join(
+            [
+                istat,
+                url_clean,
+                (numero_atto or "").strip(),
+                (data_pubblicazione or "").strip(),
+                (oggetto or "").strip().lower()[:200],
+            ]
+        )
     return hashlib.sha256(key_material.encode("utf-8", errors="ignore")).hexdigest()
 
 
@@ -807,3 +818,17 @@ class TerritorialStore:
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
         return [dict(r) for r in rows]
+
+    def requeue_invalid_html_stubs(self, provincia: Optional[str] = None) -> int:
+        """Rimette in coda `queued_l1` gli atti precedentemente falliti come `invalid_html_stub`."""
+        clauses = ["ingestion_status = 'invalid_html_stub'"]
+        params: List[Any] = []
+        if provincia:
+            clauses.append("UPPER(provincia) = UPPER(?)")
+            params.append(provincia.strip())
+        sql = f"UPDATE atti_metadati SET ingestion_status = 'queued_l1' WHERE {' AND '.join(clauses)}"
+        with self._connect() as conn:
+            cur = conn.execute(sql, params)
+            conn.commit()
+            return int(cur.rowcount)
+

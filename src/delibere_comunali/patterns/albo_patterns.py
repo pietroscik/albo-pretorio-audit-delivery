@@ -841,8 +841,12 @@ def extract_importi(text: str, doc_type: str = "unknown") -> List[float]:
                     clean_num = num_match.replace(',', '.')
                 
                 try:
+                    # Scarta codici numerici lunghi privi di separatori decimali/migliaia (es. protocolli/telefoni)
+                    if "." not in num_match and "," not in num_match and len(num_match) >= 8:
+                        continue
                     float_val = float(clean_num)
-                    if float_val > 0:  # Solo valori positivi
+                    # Tetto di plausibilità per singolo atto comunale (esclude fondi nazionali PNRR/Legge di Bilancio)
+                    if 0 < float_val <= 50_000_000.0:
                         importi.append(float_val)
                 except ValueError:
                     pass

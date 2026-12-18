@@ -671,7 +671,8 @@ def territorial_status(db: str, provincia: str, regione: str):
 @click.option("--max-concurrency", default=20, type=int, help="Download PDF in parallelo.")
 @click.option("--delay-per-domain", default=1.0, type=float, help="Delay (s) per singolo dominio.")
 @click.option("--min-triage", default=1, type=int, help="Livello minimo di triage (1=L1, 2=solo L2).")
-def ingest_l1(db: str, provincia: str, limit: int, max_concurrency: int, delay_per_domain: float, min_triage: int):
+@click.option("--requeue-stubs", is_flag=True, default=False, help="Rimette in coda L1 gli atti precedentemente marcati invalid_html_stub.")
+def ingest_l1(db: str, provincia: str, limit: int, max_concurrency: int, delay_per_domain: float, min_triage: int, requeue_stubs: bool):
     """
     Ingestion territoriale v2 Livello 1: scarica selettivamente i PDF in coda (L1/L2),
     estrae testo nativo e entità, e accoda a L2 OCR solo gli atti scansionati ad alta priorità.
@@ -679,6 +680,9 @@ def ingest_l1(db: str, provincia: str, limit: int, max_concurrency: int, delay_p
     from delibere_comunali.ingestion import Level1Worker, TerritorialStore
 
     store = TerritorialStore(db_path=db)
+    if requeue_stubs:
+        requeued = store.requeue_invalid_html_stubs(provincia=provincia)
+        click.echo(f"Rimessi in coda L1 {requeued} atti `invalid_html_stub`.")
     worker = Level1Worker(
         store=store,
         max_concurrency=max_concurrency,
