@@ -79,6 +79,10 @@ _BENEF_FALSE_POSITIVES = {
     "IL SINDACO",
     "UFFICIO TECNICO",
     "UFFICIO RAGIONERIA",
+    "SETTORE",
+    "SETTORE TECNICO",
+    "SETTORE FINANZIARIO",
+    "SETTORE AMMINISTRATIVO",
 }
 
 _BENEF_NOISE_SUBSTRINGS = (
@@ -89,6 +93,7 @@ _BENEF_NOISE_SUBSTRINGS = (
     "RIBASSO NELLA MISURA",
     "SEGRETARIO COMUNALE",
     "PARTECIPATE",
+    "AGGIUDICATARIA",
 )
 
 
@@ -125,6 +130,10 @@ def normalize_beneficiario(nome: str) -> str:
         "",
         s,
     )
+    tokens = s.split()
+    # Scarta artefatti frammentati dove nessuna parola supera i 2 caratteri (es. "H SO ME")
+    if not tokens or all(len(t) <= 2 for t in tokens):
+        return ""
     if len(s) < 3 or s.isdigit() or s in _BENEF_FALSE_POSITIVES or any(fp in s for fp in _BENEF_NOISE_SUBSTRINGS):
         return ""
     return s
