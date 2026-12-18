@@ -3,8 +3,8 @@ from typing import Optional
 
 try:
     from asn1crypto import cms
-except ModuleNotFoundError as exc:
-    raise SystemExit("Dipendenza mancante: pip install asn1crypto") from exc
+except ModuleNotFoundError:
+    cms = None
 
 
 def extract_embedded_content(p7m_path: str | Path, out_path: Optional[str | Path] = None) -> Path:
@@ -16,6 +16,8 @@ def extract_embedded_content(p7m_path: str | Path, out_path: Optional[str | Path
     Ritorna il Path del file estratto (bytes scritti su disco).
     L'output per default mantiene lo stesso nome senza estensione .p7m.
     """
+    if cms is None:
+        raise ImportError("Dipendenza mancante: pip install asn1crypto")
     p7m_path = Path(p7m_path)
     data = p7m_path.read_bytes()
     ci = cms.ContentInfo.load(data)

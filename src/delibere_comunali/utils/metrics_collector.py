@@ -303,7 +303,6 @@ def get_metrics_collector() -> MetricsCollector:
 
 def main():
     """Test function for metrics collector."""
-    import time
     
     collector = get_metrics_collector()
     

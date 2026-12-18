@@ -19,7 +19,6 @@ import pandas as pd
 from delibere_comunali.utils.adapter_detector import identify_comune_adapter
 
 # Importiamo pandas per gestire i dati della mappatura
-import pandas as pd
 
 # Configurazioni di default
 DEFAULT_DELAY = 1.0
@@ -77,17 +76,16 @@ def generate_openweb_base_url(ente: str) -> str:
     # Mappatura abbreviazioni province con copertura più precisa
     province_mapping = {
         # Province campana
-        'av': 'av', 'avellino': 'av', 'baiano': 'av', 'tufino': 'av', 'summonte': 'av', 'santangelo': 'av', 
+        'av': 'av', 'avellino': 'av', 'baiano': 'av', 'summonte': 'av', 'santangelo': 'av', 
         'solofra': 'av', 'montecalvo': 'av', 'bisaccia': 'av', 'trevico': 'av', 'santandrea': 'av', 
         'castelfranci': 'av', 'acquaviva': 'av', 'aquilonia': 'av', 'bagnoli': 'av', 'calabritto': 'av', 
         'candida': 'av', 'manocalzati': 'av', 'parolise': 'av', 'roccamonfina': 'av', 'santomenna': 'av', 
         'vallata': 'av', 'montefusco': 'av', 'montefalcone': 'av', 'montemiletto': 'av', 'morra': 'av', 
         'nusco': 'av', 'quadrelle': 'av', 'quindici': 'av', 'roccaduaragnano': 'av', 'roccavivara': 'av', 
-        'saintanges': 'av', 'salza': 'av', 'sanmartino': 'av', 'sansossio': 'av', 'santangelo': 'av', 
+        'saintanges': 'av', 'salza': 'av', 'sanmartino': 'av', 'sansossio': 'av', 
         'santelena': 'av', 'santemariana': 'av', 'santodomenico': 'av', 'santomarco': 'av', 'santopietro': 'av', 
-        'santostefano': 'av', 'santuario': 'av', 'senerchia': 'av', 'serino': 'av', 'sirignano': 'av', 
-        'solofra': 'av', 'summonte': 'av', 'taurano': 'av', 'teora': 'av', 'toccosannapaolina': 'av', 
-        'torrioni': 'av', 'troia': 'av', 'tufo': 'av', 'urzini': 'av', 'vallata': 'av', 'vallesaccarda': 'av', 
+        'santostefano': 'av', 'santuario': 'av', 'senerchia': 'av', 'serino': 'av', 'sirignano': 'av', 'taurano': 'av', 'teora': 'av', 'toccosannapaolina': 'av', 
+        'torrioni': 'av', 'troia': 'av', 'tufo': 'av', 'urzini': 'av', 'vallesaccarda': 'av', 
         'venticano': 'av', 'villassio': 'av', 'villaverde': 'av', 'volturara': 'av', 'zambrotta': 'av', 
         'zungoli': 'av',
         'sperone': 'av',  # Sperone è in provincia di Avellino
@@ -103,20 +101,17 @@ def generate_openweb_base_url(ente: str) -> str:
         'serrara': 'na', 'somma': 'na', 'striano': 'na', 'tufino': 'na', 'vicoequense': 'na', 'villaricca': 'na', 
         'anacapri': 'na', 'arzano': 'na', 'bacoli': 'na', 'barano': 'na', 'boscoreale': 'na', 'botriphiano': 'na', 
         'brano': 'na', 'calvizzano': 'na', 'camposano': 'na', 'capri': 'na', 'carbonara': 'na', 'carditello': 'na', 
-        'casamarciano': 'na', 'casamicciola': 'na', 'casandrino': 'na', 'casola': 'na', 'castellammare': 'na', 
-        'castellaneta': 'na', 'castello': 'na', 'cessalto': 'na', 'cicciano': 'na', 'cimitile': 'na', 
-        'comiziano': 'na', 'crispano': 'na', 'forio': 'na', 'frattaminore': 'na', 'giugliano': 'na', 
-        'grumo': 'na', 'island': 'na', 'lacco': 'na', 'lettere': 'na', 'liveri': 'na', 'marano': 'na', 
-        'mariglianella': 'na', 'massalubrense': 'na', 'melito': 'na', 'minerbio': 'na', 'miseno': 'na', 
-        'monte': 'na', 'montediporcara': 'na', 'montefredane': 'na', 'montesarchio': 'na', 'mugnano': 'na', 
-        'napoli': 'na', 'nola': 'na', 'ottaviano': 'na', 'palma': 'na', 'piano': 'na', 'picciano': 'na', 
-        'pimonte': 'na', 'poggiomarino': 'na', 'pollena': 'na', 'pomigliano': 'na', 'ponsacco': 'na', 
-        'portici': 'na', 'pozzuoli': 'na', 'procida': 'na', 'qualiano': 'na', 'quarto': 'na', 
-        'roccharainola': 'na', 'san': 'na', 'sanfelice': 'na', 'sangennaro': 'na', 'sangiuseppe': 'na', 
-        'sanpaolo': 'na', 'sansossio': 'na', 'santantimo': 'na', 'santantoni': 'na', 'santantonio': 'na', 
-        'santegidio': 'na', 'santepolimo': 'na', 'sanvitaliano': 'na', 'saviano': 'na', 'scisciano': 'na', 
-        'seccaiano': 'na', 'solimena': 'na', 'somma': 'na', 'sorrento': 'na', 'stefano': 'na', 
-        'striano': 'na', 'terzigno': 'na', 'torre': 'na', 'torrecuso': 'na', 'tufino': 'na', 'volla': 'na',
+        'casamarciano': 'na', 'casamicciola': 'na', 'casandrino': 'na', 'casola': 'na', 
+        'castellaneta': 'na', 'castello': 'na', 'cessalto': 'na', 'cimitile': 'na', 
+        'comiziano': 'na', 'crispano': 'na', 'forio': 'na', 'frattaminore': 'na', 
+        'grumo': 'na', 'island': 'na', 'lacco': 'na', 'lettere': 'na', 'liveri': 'na', 
+        'mariglianella': 'na', 'massalubrense': 'na', 'minerbio': 'na', 'miseno': 'na', 
+        'monte': 'na', 'montediporcara': 'na', 'montefredane': 'na', 'montesarchio': 'na', 'mugnano': 'na', 'nola': 'na', 'ottaviano': 'na', 'palma': 'na', 'piano': 'na', 'picciano': 'na', 
+        'pimonte': 'na', 'pollena': 'na', 'ponsacco': 'na', 
+        'portici': 'na', 'procida': 'na', 'quarto': 'na', 
+        'roccharainola': 'na', 'san': 'na', 'sanfelice': 'na', 'sangennaro': 'na', 'sangiuseppe': 'na', 'santantoni': 'na', 'santantonio': 'na', 
+        'santegidio': 'na', 'santepolimo': 'na', 'sanvitaliano': 'na', 'saviano': 'na', 
+        'seccaiano': 'na', 'solimena': 'na', 'sorrento': 'na', 'stefano': 'na', 'terzigno': 'na', 'torre': 'na', 'torrecuso': 'na',
 
         # Province salernitana
         'sa': 'sa', 'salerno': 'sa', 'eboli': 'sa', 'battipaglia': 'sa', 'scafati': 'sa', 'nocera': 'sa', 
