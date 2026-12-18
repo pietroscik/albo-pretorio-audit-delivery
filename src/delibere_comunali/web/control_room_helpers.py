@@ -344,14 +344,60 @@ def build_plotly_network_data(
             if cid in nodes_out and sid in nodes_out:
                 edges_out.append((cid, sid, f"{cnt} atti"))
     else:
-        priority_order = {"Comune": 0, "P_IVA": 1, "IBAN": 2, "Beneficiario": 3, "CIG": 4, "Atto": 5}
-        sorted_nodes = sorted(
-            raw_nodes.values(),
-            key=lambda n: (priority_order.get(n.get("type", "Atto"), 9), n.get("id", "")),
-        )[:max_nodes]
-        kept = {n["id"] for n in sorted_nodes}
-        for n in sorted_nodes:
-            nodes_out[n["id"]] = {**n, "cross_entity": False}
+        # Modalità `full`: costruisce un sottografo CONNESSO partendo dagli Atti più ricchi
+        # (con P.IVA / CIG / IBAN) e includendo i rispettivi Comuni e entità collegate,
+        # così il taglio `max_nodes` non lascia mai 0 archi.
+        atto_neighbors: Dict[str, List[str]] = defaultdict(list)
+        piva_comuni: Dict[str, set] = defaultdict(set)
+        atto_comune: Dict[str, str] = {}
+        for e in raw_edges:
+            s, t, rel = e.get("source", ""), e.get("target", ""), e.get("relation", "")
+            if s not in raw_nodes or t not in raw_nodes:
+                continue
+            if rel == "EMETTE" and raw_nodes[s].get("type") == "Comune":
+                atto_comune[t] = s
+                atto_neighbors[t].append(s)
+            elif raw_nodes[s].get("type") == "Atto":
+                atto_neighbors[s].append(t)
+            elif raw_nodes[t].get("type") == "Atto":
+                atto_neighbors[t].append(s)
+
+        for aid, nbrs in atto_neighbors.items():
+            cid = atto_comune.get(aid)
+            if not cid:
+                continue
+            for nid in nbrs:
+                if raw_nodes[nid].get("type") in ("P_IVA", "Beneficiario"):
+                    piva_comuni[nid].add(cid)
+
+        def _atto_score(aid: str) -> Tuple[int, int, str]:
+            nbrs = atto_neighbors[aid]
+            cross = sum(1 for n in nbrs if len(piva_comuni.get(n, ())) >= 2)
+            return (cross, len(nbrs), aid)
+
+        ranked_atti = sorted(atto_neighbors.keys(), key=_atto_score, reverse=True)
+        kept: set = set()
+        for aid in ranked_atti:
+            cluster = [aid] + [n for n in atto_neighbors[aid] if n not in kept]
+            if len(kept) + len(cluster) > max_nodes and kept:
+                continue
+            kept.update(cluster)
+            if len(kept) >= max_nodes:
+                break
+
+        if not kept:
+            # Fallback se non ci sono nodi Atto nel grafo
+            for n in list(raw_nodes.values())[:max_nodes]:
+                kept.add(n["id"])
+
+        for nid in kept:
+            n = raw_nodes[nid]
+            is_cross = len(piva_comuni.get(nid, ())) >= 2
+            nodes_out[nid] = {
+                **n,
+                "cross_entity": is_cross,
+                "comuni_count": len(piva_comuni.get(nid, ())) if is_cross else 0,
+            }
         for e in raw_edges:
             if e.get("source") in kept and e.get("target") in kept:
                 edges_out.append((e["source"], e["target"], e.get("relation", "")))

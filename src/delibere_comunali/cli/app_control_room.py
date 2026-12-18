@@ -177,17 +177,17 @@ def render_plotly_knowledge_graph(
         if nid not in positions:
             continue
         ntype = meta.get("type", "Atto")
-        group_key = "Fornitore Cross-Ente (≥2 Comuni)" if meta.get("cross_entity") else ntype
+        group_key = "Cross-Ente (≥2 Comuni)" if meta.get("cross_entity") else ntype
         grouped.setdefault(group_key, []).append((nid, meta))
 
     for group_key, items in grouped.items():
-        if group_key == "Fornitore Cross-Ente (≥2 Comuni)":
+        if group_key == "Cross-Ente (≥2 Comuni)":
             color, symbol, size = "#B91C1C", "star", 20
         else:
             color, symbol, size = color_map.get(group_key, ("#64748B", "circle", 10))
 
         show_star_labels = (
-            group_key == "Fornitore Cross-Ente (≥2 Comuni)"
+            group_key == "Cross-Ente (≥2 Comuni)"
             and (mode == "cross_entity_only" or len(items) <= 12)
         )
         xs, ys, texts, hovers = [], [], [], []
