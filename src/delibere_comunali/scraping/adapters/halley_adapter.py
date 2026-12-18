@@ -111,96 +111,29 @@ class HalleyAdapter(BaseAdapter):
         self.platform_cache[cache_key] = is_halley
         return is_halley
     
-    def scrape_metadata(self, url: str) -> Tuple[List[AlboItem], Optional[str]]:
+    def scrape_metadata(self, url: str, html: Optional[str] = None) -> Tuple[List[AlboItem], Optional[str]]:
         """
-        Implementa lo scraping dei metadati per Halleyweb.
-        Usa il metodo veloce basato su requests.
+        Implementa lo scraping dei metadati per Halleyweb/OpenWeb.
+        Usa il metodo veloce basato su requests (o l'HTML già scaricato).
         """
-        # Per Halley, lo scraping dei metadati può essere fatto con requests
-        return self.scrape_metadata_with_requests(url)
+        return self.scrape_metadata_with_requests(url, html=html)
 
-    def scrape_metadata_with_requests(self, url: str) -> Tuple[List[AlboItem], Optional[str]]:
+    def scrape_metadata_with_requests(
+        self, url: str, html: Optional[str] = None
+    ) -> Tuple[List[AlboItem], Optional[str]]:
         """
-        Fase 1: Ricerca metadati usando requests (molto più veloce)
+        Fase 1: Ricerca metadati usando requests (molto più veloce) e parser indurito anti-rumore.
         """
         try:
-            response = requests.get(url, timeout=self.timeout//1000)
-            response.raise_for_status()
-            html = response.text
-            
-            # Parsing simile a quello standard ma ottimizzato per Halleyweb
-            soup = BeautifulSoup(html, "html.parser")
-            items = []
-            
-            # Cerca tabelle o div con elementi di albo pretorio
-            rows = soup.select("table tr")
-            if not rows:
-                rows = soup.select("div.risultato, div.elenco, li")
-            
-            for r in rows:
-                a = r.find("a", href=True)
-                if not a:
-                    continue
-                href = up.urljoin(url, a["href"])
-                
-                # Estrai testo dalle celle
-                tds = r.find_all("td")
-                
-                titolo_val = ""
-                oggetto_val = ""
-                ufficio_val = ""
-                numero_val = None
-                data_val = None
-                tipologia_val = None
+            if html is None:
+                response = requests.get(url, timeout=max(5, self.timeout // 1000))
+                response.raise_for_status()
+                html = response.text
 
-                if len(tds) >= 4:
-                    colonne = [td.get_text(separator=" ", strip=True) for td in tds]
-                    row_text = " ".join(colonne)
-                    
-                    # Estrai informazioni
-                    oggetto_val = max(colonne, key=len) if colonne else ""
-                    titolo_val = oggetto_val[:150] + ("..." if len(oggetto_val) > 150 else "")
-                    
-                    # Estrai data
-                    data_match = re.search(r"\b(\d{2}/\d{2}/\d{4})\b", row_text)
-                    if data_match:
-                        data_val = data_match.group(1)
-                    
-                    # Estrai numero
-                    num_match = re.search(r"\b(n\.|numero)\s*[:\s]*([0-9/]+)", row_text, re.I)
-                    if num_match:
-                        numero_val = num_match.group(2)
-                    
-                    # Estrai tipologia
-                    tipo_match = re.search(r"\b(delibera|determinazione|ordinanza|avviso|bando)\b", row_text, re.I)
-                    if tipo_match:
-                        tipologia_val = tipo_match.group(1).capitalize()
-                else:
-                    row_text = r.get_text(separator=" | ", strip=True)
-                    oggetto_val = row_text
-                    titolo_val = row_text[:150]
+            from ..parsers import parse_list_page
 
-                item = AlboItem(
-                    page_url=url,
-                    titolo=titolo_val or "Senza titolo",
-                    numero=numero_val,
-                    data_pubblicazione=data_val,
-                    tipologia=tipologia_val,
-                    ufficio=ufficio_val,
-                    oggetto=oggetto_val,
-                    dettaglio_url=href,
-                )
-                items.append(item)
-
-            # Trova link successivo
-            next_link = None
-            for c in soup.find_all("a", string=re.compile(r"(successiva|successivo|pagina successiva|avanti|>)", re.I)):
-                if c.get("href"):
-                    next_link = up.urljoin(url, c["href"])
-                    break
-
+            items, next_link = parse_list_page(html, url)
             return items, next_link
-            
         except Exception as e:
             print(f"Errore nello scraping metadati con requests: {e}")
             return [], None

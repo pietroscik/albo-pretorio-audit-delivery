@@ -481,26 +481,21 @@ class AlboScraper:
         """Recupera HTML da URL con gestione errori/retry."""
         try:
             # Check if this is a JavaScript-heavy site that requires special handling
-            if should_use_js_scraper(url):
+            if should_use_js_scraper(url) and not getattr(self, "_js_scraper_disabled", False):
                 print(f"DEBUG: Using JavaScript-aware scraper for {url}")
                 js_result = sync_scrape_page(url)
                 if js_result:
-                    # Combine static URLs extracted via JS with the HTML content
-                    # Return the fully rendered HTML
                     return js_result.html_content
-                else:
-                    print(f"WARNING: JavaScript scraper failed for {url}, falling back to requests")
-            
+                print(
+                    f"WARNING: JavaScript scraper unavailable for {url}, switching to direct requests for this run"
+                )
+                self._js_scraper_disabled = True
+
             # Fallback to regular requests
             with self.session.get(url, timeout=self.timeout) as r:
                 r.raise_for_status()
-                # Prova diversi encoding
-                for enc in (r.apparent_encoding, "utf-8", "iso-8859-1"):
-                    try:
-                        return r.text.encode().decode(enc or "utf-8")
-                    except (UnicodeDecodeError, LookupError):
-                        continue
-                return r.text  # fallback
+                r.encoding = r.apparent_encoding or r.encoding or "utf-8"
+                return r.text
         except Exception as e:
             self.log(f"[error] fetch: {url} - {e}")
             return None
@@ -587,8 +582,11 @@ class AlboScraper:
             if not html:
                 break
             
-            items, next_url = self.adapter.scrape_metadata(current_url)
-            
+            if isinstance(self.adapter, HalleyAdapter):
+                items, next_url = self.adapter.scrape_metadata(current_url, html=html)
+            else:
+                items, next_url = self.adapter.scrape_metadata(current_url)
+
             if not items and not next_url:
                 items, next_url = parse_list_page(html, current_url)
 

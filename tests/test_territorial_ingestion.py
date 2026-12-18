@@ -475,3 +475,70 @@ def test_pdfium_lock_and_non_pdf_header_guard():
     assert len(results) == len(payloads)
     assert all(isinstance(r, str) for r in results)
 
+
+def test_scraping_hardening_and_beneficiary_cleanup():
+    from delibere_comunali.ingestion.level1_worker import (
+        _extract_pdf_urls_from_detail_html,
+        normalize_beneficiario,
+    )
+
+    # 1. Beneficiary cleanup on real Avellino residuals
+    assert normalize_beneficiario("PARTECIPATE 0") == ""
+    assert (
+        normalize_beneficiario("H COOPERATIVA SOCIALE ECOVIGILANTES ONLUS")
+        == "COOPERATIVA SOCIALE ECOVIGILANTES ONLUS"
+    )
+
+    # 2. L1 detail PDF link ranking puts real attachments before generic "download"
+    detail_html = b"""
+    <html><body>
+      <link rel="stylesheet" href="/download/style.css">
+      <a href="/info/download-guida">Guida</a>
+      <a href="javascript:void(0)" onclick="window.open('mc_attachment.php?id=77')">Scarica PDF</a>
+    </body></html>
+    """
+    urls = _extract_pdf_urls_from_detail_html(
+        detail_html, "https://halleyweb.com/c064103/mc/mc_p_dettaglio.php?id_pubbl=1"
+    )
+    assert urls[0].endswith("mc_attachment.php?id=77")
+    assert all(not u.endswith(".css") for u in urls)
+
+    # 3-4. Pagination & list parser checks (when bs4/pandas installed)
+    try:
+        from delibere_comunali.scraping.parsers import parse_list_page
+        from delibere_comunali.scraping.utils import guess_next_url
+    except ImportError:
+        return
+
+    assert guess_next_url("https://halleyweb.com/c064103/mc/mc_p_ricerca.php") is None
+    assert (
+        guess_next_url("https://servizi.comune.avella.av.it/openweb/albo/albo_pretorio_full.php")
+        is None
+    )
+    next_openweb = guess_next_url(
+        "https://servizi.comune.avella.av.it/openweb/albo/albo_pretorio_full.php?CSRF=abc123"
+    )
+    assert next_openweb is not None and "tabella_albo" in next_openweb
+
+    html = """
+    <html><body>
+      <nav><ul><li><a href="/portal">Portale</a></li><li><a href="/portal/tutti_i_servizi">Servizi</a></li></ul></nav>
+      <table>
+        <tr><th><a href="?sort=data">Data</a></th><th>Oggetto</th></tr>
+        <tr>
+          <td><a href="javascript:void(0)">01/08/2026</a></td>
+          <td>Determinazione n. 55/2026</td>
+          <td>Affidamento lavori stradali</td>
+          <td><a href="albo_dettagli_full.php?id=9901">Dettaglio</a></td>
+        </tr>
+      </table>
+    </body></html>
+    """
+    items, next_url = parse_list_page(
+        html, "https://servizi.comune.avella.av.it/openweb/albo/albo_pretorio_full.php"
+    )
+    assert len(items) == 1
+    assert items[0].dettaglio_url.endswith("albo_dettagli_full.php?id=9901")
+    assert next_url is None
+
+
