@@ -176,11 +176,15 @@ def _parse_openweb_or_halley_links(html: str, base_url: str) -> List[Dict[str, A
                 "albo_dettagli",
                 "mc_p_dettaglio",
                 "getdoc.php",
+                "doc.php",
                 "dettaglio_atto",
                 "visualizza_atto",
+                "atti-amministrativi/determine/dettaglio",
+                "atti-amministrativi/delibere/dettaglio",
+                "atti-amministrativi/ordinanze/dettaglio",
             )
         )
-        if not is_portal_act:
+        if not is_portal_act or ("doc.php" in href_low and "&info" in href_low):
             continue
 
         full_url = up.urljoin(base_url, href_raw)
@@ -314,8 +318,25 @@ def _openweb_corrente_fallback_url(url: str) -> Optional[str]:
     return up.urlunparse((pu.scheme, pu.netloc, new_path, "", "", ""))
 
 
+def _halleyweb_zf_fallback_url(url: str, html: str) -> Optional[str]:
+    """Se `mc_p_ricerca.php` è vuoto ma l'HTML contiene link a `/zf/index.php/atti-amministrativi/determine`, restituisce quell'URL."""
+    import re as _re
+
+    u_low = (url or "").lower()
+    if "halleyweb.com" not in u_low or "mc_p_ricerca" not in u_low:
+        return None
+    if "mc_p_dettaglio" in (html or "").lower():
+        return None
+    m = _re.search(
+        r'href\s*=\s*["\']([^"\']*zf/index\.php/atti-amministrativi/determine[^"\']*)["\']',
+        html or "",
+        _re.IGNORECASE,
+    )
+    return up.urljoin(url, m.group(1).strip()) if m else None
+
+
 async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
-    """Fetcher HTTP asincrono con handshake CSRF + submit=Cerca e fallback albo_pretorio.php per OpenWeb."""
+    """Fetcher HTTP asincrono con handshake CSRF + fallback albo_pretorio.php (OpenWeb) e ZF determine (Halleyweb)."""
     headers = {
         "User-Agent": (
             "AlboPretorioRegTechBot/2.0 "
@@ -349,6 +370,13 @@ async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
                             html3 = await resp3.text(errors="replace")
                             if html3 and "albo_dettagli" in html3.lower():
                                 return html3
+            zf_url = _halleyweb_zf_fallback_url(url, html)
+            if zf_url:
+                async with session.get(zf_url) as resp_zf:
+                    if resp_zf.status < 400:
+                        html_zf = await resp_zf.text(errors="replace")
+                        if html_zf:
+                            return html_zf
             return html
     except ImportError:
         import http.cookiejar
@@ -381,6 +409,16 @@ async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
                                 return html3
                     except Exception:
                         pass
+            zf_url = _halleyweb_zf_fallback_url(url, html)
+            if zf_url:
+                try:
+                    req_zf = urllib.request.Request(zf_url, headers=headers)
+                    with opener.open(req_zf, timeout=timeout) as resp_zf:
+                        html_zf = resp_zf.read().decode("utf-8", errors="replace")
+                        if html_zf:
+                            return html_zf
+                except Exception:
+                    pass
             return html
 
         return await asyncio.to_thread(_sync_get)

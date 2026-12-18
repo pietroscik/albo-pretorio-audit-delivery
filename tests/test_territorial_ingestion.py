@@ -678,5 +678,34 @@ def test_audit_outlier_dedup_and_requeue_stubs(tmp_path):
     assert requeued == 1
 
 
+def test_halleyweb_empty_shell_rejection_and_zf_fallback():
+    from delibere_comunali.ingestion.level0_harvester import _halleyweb_zf_fallback_url
+    from delibere_comunali.ingestion.portal_discovery import detect_adapter_from_url_and_html
+
+    # Empty Halleyweb shell (e.g. Avellino c064008) must be rejected
+    assert (
+        detect_adapter_from_url_and_html(
+            "https://halleyweb.com/c064008/mc/mc_p_ricerca.php",
+            "<html><body>Albo Pretorio<table><tr><td>Nessun atto</td></tr></table></body></html>",
+        )
+        is None
+    )
+    # Active Halleyweb portal (e.g. Solofra c064101) accepted
+    assert (
+        detect_adapter_from_url_and_html(
+            "https://halleyweb.com/c064101/mc/mc_p_ricerca.php",
+            '<html><body><a href="/c064101/mc/mc_p_dettaglio.php?id_pubbl=30086">Atto</a></body></html>',
+        )
+        == "halleyweb_adapter"
+    )
+    # Mercogliano ZF fallback extracted when mc_p_ricerca.php has 0 acts
+    zf = _halleyweb_zf_fallback_url(
+        "https://halleyweb.com/c064049/mc/mc_p_ricerca.php",
+        '<html><body><a href="/c064049/zf/index.php/atti-amministrativi/determine">Determine</a></body></html>',
+    )
+    assert zf == "https://halleyweb.com/c064049/zf/index.php/atti-amministrativi/determine"
+
+
+
 
 
