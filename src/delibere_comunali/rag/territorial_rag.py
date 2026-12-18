@@ -176,6 +176,7 @@ class TerritorialHybridRAG:
         provincia: Optional[str] = None,
         regione: Optional[str] = None,
         codice_istat: Optional[str] = None,
+        nome_comune: Optional[str] = None,
         section_type: Optional[str] = None,
         limit: int = 10,
     ) -> List[Dict[str, Any]]:
@@ -189,6 +190,7 @@ class TerritorialHybridRAG:
             provincia=provincia,
             regione=regione,
             codice_istat=codice_istat,
+            nome_comune=nome_comune,
             section_type=section_type,
             limit=fetch_k,
         )

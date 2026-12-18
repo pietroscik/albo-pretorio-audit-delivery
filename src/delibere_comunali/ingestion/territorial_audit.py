@@ -201,15 +201,18 @@ def build_federated_knowledge_graph(
     store: TerritorialStore,
     provincia: Optional[str] = None,
     regione: Optional[str] = None,
+    nome_comune: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Costruisce il Knowledge Graph territoriale federato unificando entità condivise
-    (P.IVA, Beneficiari, IBAN, CIG) tra tutti i comuni dell'ambito selezionato.
+    Costruisce il Knowledge Graph territoriale federato (o del singolo Comune)
+    unificando entità condivise (P.IVA, Beneficiari, IBAN, CIG).
 
     Restituisce una rappresentazione JSON-ready (`nodes`, `edges`, `stats`)
     senza dipendere obbligatoriamente da librerie grafiche esterne.
     """
-    rows = store.get_extracted_atti(provincia=provincia, regione=regione)
+    rows = store.get_extracted_atti(
+        provincia=provincia, regione=regione, nome_comune=nome_comune
+    )
     nodes: Dict[str, Dict[str, Any]] = {}
     edges: List[Dict[str, Any]] = []
 

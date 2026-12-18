@@ -605,6 +605,7 @@ class TerritorialStore:
         self,
         provincia: Optional[str] = None,
         regione: Optional[str] = None,
+        nome_comune: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Restituisce tutti gli atti estratti nell'ambito territoriale (join con metadati)."""
         clauses = ["1 = 1"]
@@ -615,6 +616,9 @@ class TerritorialStore:
         if regione:
             clauses.append("LOWER(e.regione) = LOWER(?)")
             params.append(regione.strip())
+        if nome_comune:
+            clauses.append("LOWER(e.nome_comune) = LOWER(?)")
+            params.append(nome_comune.strip())
 
         query = f"""
             SELECT
@@ -715,6 +719,7 @@ class TerritorialStore:
         provincia: Optional[str] = None,
         regione: Optional[str] = None,
         codice_istat: Optional[str] = None,
+        nome_comune: Optional[str] = None,
         section_type: Optional[str] = None,
         limit: int = 10,
     ) -> List[Dict[str, Any]]:
@@ -740,6 +745,9 @@ class TerritorialStore:
         if codice_istat:
             clauses.append("f.codice_istat = ?")
             params.append(normalize_istat(codice_istat))
+        if nome_comune:
+            clauses.append("LOWER(m.nome_comune) = LOWER(?)")
+            params.append(nome_comune.strip())
         if section_type:
             clauses.append("UPPER(f.section_type) = UPPER(?)")
             params.append(section_type.strip())
