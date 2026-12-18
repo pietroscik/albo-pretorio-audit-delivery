@@ -1,0 +1,402 @@
+"""
+Helper testabili per la Control Room Streamlit (`app_control_room.py`):
+- Risoluzione cross-platform (Windows/WSL/Linux) dei path PDF.
+- Ponte dati v1 (`allegati_parsed.csv`) ↔ v2 (`data/territorial.db`).
+- Normalizzazione sicura di `atti_audited.csv` senza KeyError.
+- Aggregazione Benchmarking multi-comune da `TerritorialStore`.
+- Costruzione del grafo interattivo Plotly dal Knowledge Graph Federato v2.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from delibere_comunali.ingestion.territorial_store import TerritorialStore
+
+
+def resolve_pdf_path(raw_path: str, pdf_name: str, base_path: Path) -> Optional[Path]:
+    """
+    Risolve il path di un PDF in modo cross-platform (gestisce path Windows `C:\\...`
+    salvati nei CSV legacy quando la Control Room gira su WSL/Linux).
+    """
+    candidates: List[Path] = []
+    if raw_path and str(raw_path).strip() and str(raw_path).lower() != "nan":
+        p_raw = Path(str(raw_path).strip())
+        candidates.append(p_raw)
+        # Estrai basename anche da path Windows con backslash
+        win_base = str(raw_path).replace("\\", "/").split("/")[-1]
+        if win_base:
+            candidates.append(base_path / "pdf" / win_base)
+            candidates.append(base_path / win_base)
+
+    if pdf_name and str(pdf_name).strip() and str(pdf_name).lower() != "nan":
+        clean_name = str(pdf_name).replace("\\", "/").split("/")[-1]
+        candidates.append(base_path / "pdf" / clean_name)
+        candidates.append(base_path / clean_name)
+
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def discover_available_enti(
+    data_dir: Path = Path("data"),
+    db_path: Path = Path("data/territorial.db"),
+) -> List[str]:
+    """
+    Restituisce gli enti reali disponibili (esclude la cartella legacy `albo_download`
+    e cartelle completamente vuote) combinando cartelle locali e `territorial.db`.
+    """
+    enti = set()
+    if data_dir.exists():
+        for d in data_dir.iterdir():
+            if not d.is_dir():
+                continue
+            if d.name.lower() == "albo_download" or d.name.startswith("."):
+                continue
+            albo = d / "albo_download"
+            has_data = (
+                (albo / "allegati_parsed.csv").exists()
+                or (albo / "albo_metadati.csv").exists()
+                or ((albo / "texts").is_dir() and any((albo / "texts").glob("*.txt")))
+            )
+            if has_data:
+                enti.add(d.name)
+
+    if db_path.exists():
+        try:
+            store = TerritorialStore(db_path=db_path)
+            with store._connect() as conn:
+                rows = conn.execute(
+                    "SELECT DISTINCT nome_comune FROM atti_metadati WHERE nome_comune != ''"
+                ).fetchall()
+            for r in rows:
+                enti.add(str(r["nome_comune"]).strip().lower())
+        except Exception:
+            pass
+
+    return sorted(enti) if enti else ["avella"]
+
+
+def compute_municipality_benchmarks(
+    store: TerritorialStore,
+    provincia: Optional[str] = None,
+    regione: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Calcola KPI comparativi per ogni Comune presente in `TerritorialStore`
+    per la scheda `Benchmarking Comuni`.
+    """
+    clauses = ["1 = 1"]
+    params: List[Any] = []
+    if provincia:
+        clauses.append("UPPER(provincia) = UPPER(?)")
+        params.append(provincia.strip())
+    if regione:
+        clauses.append("LOWER(regione) = LOWER(?)")
+        params.append(regione.strip())
+
+    where_sql = " AND ".join(clauses)
+
+    with store._connect() as conn:
+        meta_rows = conn.execute(
+            f"""
+            SELECT
+                codice_istat,
+                nome_comune,
+                provincia,
+                COUNT(*) AS atti_metadati,
+                SUM(CASE WHEN triage_level = 0 THEN 1 ELSE 0 END) AS l0_skip
+            FROM atti_metadati
+            WHERE {where_sql}
+            GROUP BY codice_istat, nome_comune, provincia
+            """,
+            params,
+        ).fetchall()
+
+        ext_rows = conn.execute(
+            f"""
+            SELECT
+                codice_istat,
+                COUNT(*) AS atti_estratti,
+                ROUND(COALESCE(SUM(importo_max), 0), 2) AS spesa_totale,
+                COUNT(DISTINCT CASE WHEN piva != '' THEN piva END) AS fornitori_piva_unici,
+                SUM(CASE WHEN cig != '' THEN 1 ELSE 0 END) AS atti_con_cig,
+                SUM(CASE WHEN iban != '' THEN 1 ELSE 0 END) AS atti_con_iban
+            FROM atti_estratti
+            WHERE {where_sql}
+            GROUP BY codice_istat
+            """,
+            params,
+        ).fetchall()
+
+    ext_by_istat = {r["codice_istat"]: dict(r) for r in ext_rows}
+    results: List[Dict[str, Any]] = []
+    for m in meta_rows:
+        istat = m["codice_istat"]
+        e = ext_by_istat.get(istat, {})
+        atti_est = int(e.get("atti_estratti", 0))
+        atti_cig = int(e.get("atti_con_cig", 0))
+        results.append(
+            {
+                "Comune": m["nome_comune"] or istat,
+                "ISTAT": istat,
+                "Provincia": m["provincia"] or "",
+                "Atti Metadati": int(m["atti_metadati"] or 0),
+                "Atti Estratti": atti_est,
+                "Spesa Estratta (€)": float(e.get("spesa_totale", 0.0) or 0.0),
+                "Fornitori P.IVA Unici": int(e.get("fornitori_piva_unici", 0)),
+                "Atti con CIG": atti_cig,
+                "Copertura CIG (%)": round((atti_cig / atti_est) * 100.0, 1) if atti_est else 0.0,
+                "Atti con IBAN": int(e.get("atti_con_iban", 0)),
+            }
+        )
+
+    results.sort(key=lambda x: (x["Spesa Estratta (€)"], x["Atti Estratti"]), reverse=True)
+    return results
+
+
+def build_plotly_network_data(
+    fed_kg: Dict[str, Any],
+    mode: str = "suppliers_only",
+    max_nodes: int = 140,
+) -> Dict[str, Any]:
+    """
+    Prepara coordinate (x, y), archi e metadati per il rendering interattivo Plotly
+    del Knowledge Graph Federato (funziona sia con `networkx` che con layout radiale
+    deterministico puro Python senza dipendenze esterne).
+
+    Modes:
+    - `suppliers_only`: collega direttamente `Comune -> P_IVA / Beneficiario`
+      (vista regolatore pulita e leggibile, evidenzia subito i fornitori condivisi).
+    - `full`: include anche nodi `Atto`, `CIG`, `IBAN` fino a `max_nodes`.
+    """
+    raw_nodes = {n["id"]: n for n in fed_kg.get("nodes", [])}
+    raw_edges = fed_kg.get("edges", [])
+
+    nodes_out: Dict[str, Dict[str, Any]] = {}
+    edges_out: List[Tuple[str, str, str]] = []
+
+    if mode == "suppliers_only":
+        # Ricostruisci archi diretti Comune -> P_IVA (o Beneficiario se manca P.IVA) via Atto
+        atto_to_comune: Dict[str, str] = {}
+        atto_to_piva: Dict[str, str] = {}
+        atto_to_benef: Dict[str, str] = {}
+        piva_labels: Dict[str, str] = {}
+
+        for e in raw_edges:
+            rel = e.get("relation")
+            src, dst = e.get("source", ""), e.get("target", "")
+            if rel == "EMETTE":
+                atto_to_comune[dst] = src
+            elif rel == "IDENTIFICA_PIVA":
+                atto_to_piva[src] = dst
+            elif rel == "ASSEGNA_A":
+                atto_to_benef[src] = dst
+
+        for atto_id, piva_id in atto_to_piva.items():
+            b_id = atto_to_benef.get(atto_id)
+            if b_id and b_id in raw_nodes and piva_id not in piva_labels:
+                piva_labels[piva_id] = raw_nodes[b_id].get("label", "")
+
+        pair_counts: Dict[Tuple[str, str], int] = defaultdict(int)
+        supplier_comuni: Dict[str, set] = defaultdict(set)
+
+        for atto_id, com_id in atto_to_comune.items():
+            sup_id = atto_to_piva.get(atto_id) or atto_to_benef.get(atto_id)
+            if not sup_id or sup_id not in raw_nodes:
+                continue
+            pair_counts[(com_id, sup_id)] += 1
+            supplier_comuni[sup_id].add(com_id)
+
+        # Prioritizza fornitori cross-ente (presenti su >=2 comuni), poi per numero di atti
+        ranked_suppliers = sorted(
+            supplier_comuni.keys(),
+            key=lambda sid: (
+                len(supplier_comuni[sid]),
+                sum(cnt for (c, s), cnt in pair_counts.items() if s == sid),
+            ),
+            reverse=True,
+        )
+        comuni_ids = [nid for nid, n in raw_nodes.items() if n.get("type") == "Comune"]
+        budget_sup = max(10, max_nodes - len(comuni_ids))
+        kept_suppliers = set(ranked_suppliers[:budget_sup])
+
+        for cid in comuni_ids:
+            nodes_out[cid] = {**raw_nodes[cid], "cross_entity": False}
+        for sid in kept_suppliers:
+            base_node = raw_nodes[sid]
+            extra_lbl = piva_labels.get(sid, "")
+            lbl = f"{base_node.get('label', sid)} ({extra_lbl})" if extra_lbl else base_node.get("label", sid)
+            nodes_out[sid] = {
+                **base_node,
+                "label": lbl[:48],
+                "cross_entity": len(supplier_comuni[sid]) >= 2,
+                "comuni_count": len(supplier_comuni[sid]),
+            }
+        for (cid, sid), cnt in pair_counts.items():
+            if cid in nodes_out and sid in nodes_out:
+                edges_out.append((cid, sid, f"{cnt} atti"))
+    else:
+        # Vista completa troncata ordinatamente per leggibilità
+        priority_order = {"Comune": 0, "P_IVA": 1, "IBAN": 2, "Beneficiario": 3, "CIG": 4, "Atto": 5}
+        sorted_nodes = sorted(
+            raw_nodes.values(),
+            key=lambda n: (priority_order.get(n.get("type", "Atto"), 9), n.get("id", "")),
+        )[:max_nodes]
+        kept = {n["id"] for n in sorted_nodes}
+        for n in sorted_nodes:
+            nodes_out[n["id"]] = {**n, "cross_entity": False}
+        for e in raw_edges:
+            if e.get("source") in kept and e.get("target") in kept:
+                edges_out.append((e["source"], e["target"], e.get("relation", "")))
+
+    # Calcola posizioni 2D: usa networkx spring_layout se disponibile, altrimenti layout concentrico
+    positions: Dict[str, Tuple[float, float]] = {}
+    if nodes_out:
+        try:
+            import networkx as nx
+
+            g = nx.Graph()
+            for nid in nodes_out:
+                g.add_node(nid)
+            for s, t, _ in edges_out:
+                g.add_edge(s, t)
+            raw_pos = nx.spring_layout(g, seed=42, k=1.2 / max(1.0, math.sqrt(len(nodes_out))))
+            positions = {nid: (float(xy[0]), float(xy[1])) for nid, xy in raw_pos.items()}
+        except ImportError:
+            com_list = [nid for nid, n in nodes_out.items() if n.get("type") == "Comune"]
+            other_list = [nid for nid in nodes_out if nid not in com_list]
+            for i, nid in enumerate(com_list):
+                ang = (2 * math.pi * i) / max(1, len(com_list))
+                positions[nid] = (0.4 * math.cos(ang), 0.4 * math.sin(ang))
+            for i, nid in enumerate(other_list):
+                ang = (2 * math.pi * i) / max(1, len(other_list))
+                r = 1.0 if nodes_out[nid].get("cross_entity") else 1.45
+                positions[nid] = (r * math.cos(ang), r * math.sin(ang))
+
+    return {
+        "nodes": nodes_out,
+        "edges": edges_out,
+        "positions": positions,
+    }
+
+
+def sanitize_csv_columns_for_audit(df: Any) -> Any:
+    """
+    Garantisce che un DataFrame di audit (`atti_audited.csv` o fallback v2)
+    abbia sempre colonne coerenti senza KeyError (`risk_score`, `importo_clean`,
+    `anomalie_rilevate`, `beneficiario_norm`).
+    """
+    import pandas as pd
+
+    if df is None or df.empty:
+        return pd.DataFrame(
+            columns=["risk_score", "importo_clean", "anomalie_rilevate", "beneficiario_norm", "data_atto", "pdf_name", "cig"]
+        )
+
+    out = df.copy()
+    if "risk_score" not in out.columns:
+        out["risk_score"] = 0.0
+    out["risk_score"] = pd.to_numeric(out["risk_score"], errors="coerce").fillna(0.0)
+
+    if "importo_clean" not in out.columns:
+        src_col = next((c for c in ("importo_max", "importo", "importo_euro") if c in out.columns), None)
+        if src_col:
+            out["importo_clean"] = pd.to_numeric(out[src_col], errors="coerce").fillna(0.0)
+        else:
+            out["importo_clean"] = 0.0
+    else:
+        out["importo_clean"] = pd.to_numeric(out["importo_clean"], errors="coerce").fillna(0.0)
+
+    if "anomalie_rilevate" not in out.columns:
+        out["anomalie_rilevate"] = out["anomalie"].fillna("") if "anomalie" in out.columns else ""
+    else:
+        out["anomalie_rilevate"] = out["anomalie_rilevate"].fillna("").astype(str)
+
+    if "beneficiario_norm" not in out.columns:
+        src_b = "beneficiario" if "beneficiario" in out.columns else None
+        out["beneficiario_norm"] = out[src_b].fillna("NON IDENTIFICATO").astype(str) if src_b else "NON IDENTIFICATO"
+    else:
+        out["beneficiario_norm"] = out["beneficiario_norm"].fillna("NON IDENTIFICATO").astype(str)
+
+    return out
+
+
+def load_ente_rows_from_store(
+    db_path: Path,
+    ente_name: str,
+) -> List[Dict[str, Any]]:
+    """
+    Carica gli atti estratti di un singolo Comune da `territorial.db` in un formato
+    compatibile con le viste della Control Room (fallback automatico quando manca
+    `allegati_parsed.csv`).
+    """
+    if not db_path.exists() or not ente_name:
+        return []
+    try:
+        store = TerritorialStore(db_path=db_path)
+        with store._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    e.atto_uid,
+                    e.nome_comune,
+                    e.piva,
+                    e.cf,
+                    e.cig,
+                    e.cup,
+                    e.iban,
+                    e.beneficiario_norm,
+                    e.importo_max,
+                    e.text_source,
+                    m.numero_atto,
+                    m.data_pubblicazione,
+                    m.tipologia,
+                    m.oggetto,
+                    m.dettaglio_url
+                FROM atti_estratti e
+                JOIN atti_metadati m ON m.atto_uid = e.atto_uid
+                WHERE LOWER(e.nome_comune) = LOWER(?)
+                """,
+                (ente_name.strip(),),
+            ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            ogg = d.get("oggetto") or ""
+            pdf_name = f"{ogg}.pdf" if ogg and not ogg.lower().endswith(".pdf") else ogg
+            out.append(
+                {
+                    "pdf_name": pdf_name,
+                    "pdf_path": d.get("dettaglio_url") or "",
+                    "doc_type": d.get("tipologia") or "Atto",
+                    "category": d.get("tipologia") or "Amministrativo",
+                    "oggetto": ogg,
+                    "data_atto": d.get("data_pubblicazione") or "",
+                    "numero_atto": d.get("numero_atto") or "",
+                    "importo_max": d.get("importo_max"),
+                    "importo_clean": float(d["importo_max"]) if d.get("importo_max") is not None else 0.0,
+                    "cig": d.get("cig") or "",
+                    "cup": d.get("cup") or "",
+                    "iban": d.get("iban") or "",
+                    "beneficiario": d.get("beneficiario_norm") or "NON IDENTIFICATO",
+                    "piva_beneficiario": d.get("piva") or "",
+                    "responsabile": "",
+                    "capitolo": "",
+                    "classification_confidence": "high",
+                    "accounting_relevant": bool(d.get("importo_max") or d.get("cig") or d.get("piva")),
+                    "is_personnel_competence_relevant": False,
+                }
+            )
+        return out
+    except Exception:
+        return []
+
