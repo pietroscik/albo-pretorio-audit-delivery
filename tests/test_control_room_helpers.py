@@ -120,3 +120,33 @@ def test_every_control_room_menu_item_has_handler():
     ]
     for view in expected_views:
         assert f'menu == "{view}"' in src, f"Missing handler for Control Room view: {view}"
+
+
+def test_build_evidentiary_dossier_html():
+    from delibere_comunali.web.control_room_helpers import build_evidentiary_dossier_html
+
+    html = build_evidentiary_dossier_html(
+        title="Dossier CIG 7584472849",
+        subtitle="Comune di Avella",
+        summary_kpis={"Importo Netto": "€ 41,244.97", "Atti": 6},
+        atti_rows=[
+            {
+                "atto_uid": "u1",
+                "nome_comune": "Avella",
+                "data_pubblicazione": "2026-07-20",
+                "tipologia": "Determinazione",
+                "cig": "7584472849",
+                "piva": "02275820641",
+                "importo_max": 41244.97,
+                "oggetto": "Servizio vigilanza",
+                "pdf_sha256": "abcdef1234567890",
+                "dettaglio_url": "https://servizi.comune.avella.av.it/openweb/albo/albo_dettagli.php?id=1",
+            }
+        ],
+    )
+    assert "<!DOCTYPE html>" in html
+    assert "Dossier CIG 7584472849" in html
+    assert "Impronta Dossier SHA-256" in html
+    assert "abcdef1234567890" in html
+    assert "41,244.97" in html
+

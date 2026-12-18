@@ -706,6 +706,26 @@ def test_halleyweb_empty_shell_rejection_and_zf_fallback():
     assert zf == "https://halleyweb.com/c064049/zf/index.php/atti-amministrativi/determine"
 
 
+def test_p7m_in_memory_unwrap_and_zf_attachment_links():
+    from delibere_comunali.ingestion.level1_worker import (
+        _extract_pdf_urls_from_detail_html,
+        _unwrap_p7m_bytes,
+        is_html_error_bytes,
+    )
+
+    p7m_blob = b"\x30\x82\x05\x00DER_HEADER%PDF-1.4\nbody\n%%EOF\x00SIGNATURE_TAIL"
+    assert is_html_error_bytes(p7m_blob) is False
+    unwrapped = _unwrap_p7m_bytes(p7m_blob)
+    assert unwrapped == b"%PDF-1.4\nbody\n%%EOF"
+
+    zf_html = b'<html><body><a href="/c064049/zf/index.php/trasparenza/index/download?id=55">PDF</a></body></html>'
+    urls = _extract_pdf_urls_from_detail_html(
+        zf_html, "https://halleyweb.com/c064049/zf/index.php/atti-amministrativi/determine/dettaglio/55"
+    )
+    assert urls and urls[0].endswith("/trasparenza/index/download?id=55")
+
+
+
 
 
 

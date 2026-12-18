@@ -165,8 +165,25 @@ def extract_structured_entities_fast(text: str, doc_type: str = "") -> Dict[str,
 _PDFIUM_LOCK = threading.Lock()
 
 
+def _unwrap_p7m_bytes(payload: bytes) -> bytes:
+    """Estrae il PDF interno da un file firmato CAdES `.p7m` (DER/PEM) se non inizia già con `%PDF-`."""
+    if not payload:
+        return payload
+    if payload[:1024].lstrip().startswith(b"%PDF-"):
+        return payload
+    # 1. Estrazione veloce diretta da busta DER/CAdES non compressa (%PDF- ... %%EOF)
+    start = payload.find(b"%PDF-")
+    if start != -1:
+        end = payload.rfind(b"%%EOF")
+        if end != -1 and end > start:
+            return payload[start : end + 5]
+        return payload[start:]
+    return payload
+
+
 def _default_native_pdf_text(pdf_bytes: bytes) -> str:
-    """Estrae testo nativo da PDF in memoria usando `pypdfium2` (thread-safe via `_PDFIUM_LOCK`)."""
+    """Estrae testo nativo da PDF (o `.p7m` firmato) in memoria usando `pypdfium2` (thread-safe via `_PDFIUM_LOCK`)."""
+    pdf_bytes = _unwrap_p7m_bytes(pdf_bytes)
     if not pdf_bytes or not pdf_bytes[:1024].lstrip().startswith(b"%PDF-"):
         return ""
     try:
@@ -220,7 +237,7 @@ def is_html_error_bytes(payload: bytes) -> bool:
     if not payload:
         return True
     head = payload[:1500].lstrip()
-    if head.startswith(b"%PDF-"):
+    if head.startswith(b"%PDF-") or b"%PDF-" in payload[:8192]:
         return False
     low = head.lower()
     return (
@@ -257,7 +274,20 @@ def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List
     for m in re.finditer(r'href\s*=\s*["\']([^"\']+)["\']', text, re.IGNORECASE):
         href = m.group(1).strip()
         low = href.lower()
-        if any(p in low for p in ("getdoc.php", "doc.php", "mc_attachment.php", ".pdf", ".p7m")):
+        if any(
+            p in low
+            for p in (
+                "getdoc.php",
+                "doc.php",
+                "mc_attachment.php",
+                "download-allegato",
+                "allegato/download",
+                "scarica-allegato",
+                "trasparenza/index/download",
+                ".pdf",
+                ".p7m",
+            )
+        ):
             _add(href, is_high=True)
         elif "download" in low:
             _add(href, is_high=False)

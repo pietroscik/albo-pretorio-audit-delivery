@@ -761,6 +761,7 @@ class AlboScraper:
         # Mappa dei nomi adapter alle classi
         adapter_map = {
             'halley_adapter': HalleyAdapter,
+            'halleyweb_adapter': HalleyAdapter,
             'maggioli_adapter': MaggioliAdapter,
             'asmel_adapter': AsmelAdapter,
             'kibernetes_adapter': KibernetesAdapter,
