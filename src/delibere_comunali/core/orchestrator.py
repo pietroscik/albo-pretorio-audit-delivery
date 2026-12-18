@@ -161,6 +161,9 @@ class CentralOrchestrator:
                     self._run_ml_pipeline(ente)
                 if not params.get('skip_audit', False):
                     self._run_audit(ente)
+            elif workflow_type == 'scrape_only':
+                # Scrape-only workflow: run only scraping without analysis
+                self._run_scraping(ente)
             elif workflow_type == 'minimal':
                 # Minimal workflow: basic scraping and essential analysis
                 self._run_scraping(ente)
@@ -522,6 +525,7 @@ class CentralOrchestrator:
 import sys
 import os
 sys.path.insert(0, '.')
+sys.path.insert(0, 'src')
 from delibere_comunali.parsing.analyze_albo import main
 import argparse
 from delibere_comunali.utils.config import get_tenant_dir
@@ -558,14 +562,15 @@ except Exception as e:
         )
         
         if result.returncode != 0:
-            logger.error(f"Analysis failed for {ente}: {result.stderr}")
-            raise RuntimeError(f"Analysis failed: {result.stderr}")
+            err_detail = (result.stderr or "").strip() or (result.stdout or "").strip() or f"exit code {result.returncode}"
+            logger.error(f"Analysis failed for {ente}: {err_detail}")
+            raise RuntimeError(f"Analysis failed: {err_detail}")
         elif "ANALYSIS_ERROR" in result.stderr:
             logger.error(f"Analysis failed for {ente}: {result.stderr}")
             raise RuntimeError(f"Analysis failed: {result.stderr}")
         elif "ANALYSIS_COMPLETED_SUCCESSFULLY" not in result.stdout:
             logger.error(f"Analysis did not complete successfully for {ente}. stdout: {result.stdout}, stderr: {result.stderr}")
-            raise RuntimeError(f"Analysis failed: Unexpected output")
+            raise RuntimeError("Analysis failed: Unexpected output")
         
         logger.info(f"Analysis completed successfully for {ente}")
     

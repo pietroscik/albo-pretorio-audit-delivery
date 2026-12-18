@@ -119,9 +119,9 @@ def normalize_beneficiario(nome: str) -> str:
         s = re.sub(sw, "", s, flags=re.IGNORECASE)
     s = re.sub(r"[^\w\s]", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
-    # Rimuovi artefatti di colonna/bullet a singola lettera davanti a forme giuridiche (es. "H COOPERATIVA SOCIALE...")
+    # Rimuovi artefatti di colonna/checkbox Halley ("H PLUXXE ITALIA", "H SANSEVERINO FRANCESCO", "H COOPERATIVA...")
     s = re.sub(
-        r"^[A-Z0-9]\s+(?=(?:COOPERATIVA|CONSORZIO|ASSOCIAZIONE|FONDAZIONE|STUDIO|COMUNE|PROVINCIA|REGIONE|ISTITUTO)\b)",
+        r"^(?:H\s+(?=[A-Z]{3,}\b)|[A-Z0-9]\s+(?=(?:COOPERATIVA|CONSORZIO|ASSOCIAZIONE|FONDAZIONE|STUDIO|COMUNE|PROVINCIA|REGIONE|ISTITUTO)\b))",
         "",
         s,
     )

@@ -91,7 +91,7 @@ def enterprise(ente_arg: str, ente_opt: str, workflow: str, config: str):
     workflow_mapping = {
         'full': 'full',
         'analyze-only': 'analyze_only',  # Run only analysis without scraping
-        'scrape-only': 'minimal'  # Minimal analysis for scraping only
+        'scrape-only': 'scrape_only'  # Run only scraping without analysis
     }
     
     workflow_type = workflow_mapping.get(workflow, 'full')

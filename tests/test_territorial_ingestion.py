@@ -488,6 +488,8 @@ def test_scraping_hardening_and_beneficiary_cleanup():
         normalize_beneficiario("H COOPERATIVA SOCIALE ECOVIGILANTES ONLUS")
         == "COOPERATIVA SOCIALE ECOVIGILANTES ONLUS"
     )
+    assert normalize_beneficiario("H PLUXXE ITALIA") == "PLUXXE ITALIA"
+    assert normalize_beneficiario("H SANSEVERINO FRANCESCO") == "SANSEVERINO FRANCESCO"
 
     # 2. L1 detail PDF link ranking puts real attachments before generic "download"
     detail_html = b"""
