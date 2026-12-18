@@ -153,19 +153,33 @@ def normalize_istat(code: str) -> str:
     return s.zfill(6) if s.isdigit() and len(s) < 6 else s
 
 
+def _is_wsl_drvfs_path(path: Path) -> bool:
+    """Rileva percorsi Windows montati via DrvFs/9p in WSL (`/mnt/<drive>/...`), dove SQLite WAL/SHM può corrompersi."""
+    try:
+        resolved = str(path.resolve())
+    except Exception:
+        resolved = str(path)
+    return len(resolved) >= 7 and resolved.startswith("/mnt/") and resolved[5].isalpha() and resolved[6] == "/"
+
+
 class TerritorialStore:
     """Repository SQL territoriale per anagrafica comuni, metadati atti e code di triage."""
 
     def __init__(self, db_path: str | Path = "data/territorial.db") -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._use_safe_journal = _is_wsl_drvfs_path(self.db_path)
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
+        if self._use_safe_journal:
+            conn.execute("PRAGMA journal_mode=DELETE;")
+            conn.execute("PRAGMA synchronous=FULL;")
+        else:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
