@@ -130,7 +130,38 @@ def _parse_openweb_or_halley_links(html: str, base_url: str) -> List[Dict[str, A
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        return []
+        # Pure-stdlib regex fallback when BeautifulSoup is not installed
+        results: List[Dict[str, Any]] = []
+        seen_urls = set()
+        for m in _re.finditer(
+            r'<a[^>]+href=["\']([^"\']*(?:albo_dettagli|mc_p_dettaglio|getdoc\.php|dettaglio_atto|visualizza_atto)[^"\']*)["\'][^>]*>(.*?)</a>',
+            html or "",
+            _re.IGNORECASE | _re.DOTALL,
+        ):
+            full_url = up.urljoin(base_url, m.group(1).strip())
+            if full_url in seen_urls:
+                continue
+            seen_urls.add(full_url)
+            ctx_start = max(0, m.start() - 220)
+            ctx = _re.sub(r"<[^>]+>", " ", (html or "")[ctx_start : m.end() + 80])
+            row_text = " ".join(ctx.split())
+            oggetto = _re.sub(r"\b(?:Vai|Dettagli|Scarica|Visualizza)\b", "", row_text, flags=_re.I).strip(" |-:")
+            if _is_nav_noise(oggetto, full_url):
+                continue
+            m_date = _re.search(r"\b(\d{2}/\d{2}/20\d{2}|20\d{2}-\d{2}-\d{2})\b", row_text)
+            m_num = _re.search(r"\b(?:n\.?|nr\.?)\s*(\d+(?:/20\d{2})?)\b", row_text, _re.I)
+            href_low = full_url.lower()
+            results.append(
+                {
+                    "numero_atto": m_num.group(1) if m_num else "",
+                    "data_pubblicazione": m_date.group(1) if m_date else "",
+                    "tipologia": "",
+                    "oggetto": oggetto[:300],
+                    "dettaglio_url": full_url,
+                    "allegati": [full_url] if ("getdoc.php" in href_low or href_low.endswith(".pdf")) else [],
+                }
+            )
+        return results
 
     soup = BeautifulSoup(html, "html.parser")
     results: List[Dict[str, Any]] = []
@@ -180,17 +211,18 @@ def _parse_openweb_or_halley_links(html: str, base_url: str) -> List[Dict[str, A
     return results
 
 
-def _parse_metadata_from_html(html: str, base_url: str) -> List[Dict[str, Any]]:
-    """
-    Estrae i metadati di lista riusando `delibere_comunali.scraping.parsers.parse_list_page`
-    (unpacking corretto della tupla `(items, next_url)`) con fallback mirato per OpenWeb/Halleyweb.
-    """
+def _parse_metadata_and_next(html: str, base_url: str) -> tuple[List[Dict[str, Any]], Optional[str]]:
+    """Restituisce `(records, next_url)` per la paginazione di Livello 0."""
+    next_url: Optional[str] = None
     normalized: List[Dict[str, Any]] = []
     try:
         from delibere_comunali.scraping.parsers import parse_list_page
 
         parsed = parse_list_page(html, base_url)
-        items = parsed[0] if isinstance(parsed, tuple) else parsed
+        if isinstance(parsed, tuple):
+            items, next_url = parsed[0], parsed[1]
+        else:
+            items = parsed
         for it in items:
             ogg = (getattr(it, "oggetto", None) or getattr(it, "titolo", None) or "").strip()
             det = (getattr(it, "dettaglio_url", None) or "").strip()
@@ -212,7 +244,16 @@ def _parse_metadata_from_html(html: str, base_url: str) -> List[Dict[str, Any]]:
     if not normalized:
         normalized = _parse_openweb_or_halley_links(html, base_url)
 
-    return normalized
+    return normalized, next_url
+
+
+def _parse_metadata_from_html(html: str, base_url: str) -> List[Dict[str, Any]]:
+    """
+    Estrae i metadati di lista riusando `delibere_comunali.scraping.parsers.parse_list_page`
+    (unpacking corretto della tupla `(items, next_url)`) con fallback mirato per OpenWeb/Halleyweb.
+    """
+    records, _ = _parse_metadata_and_next(html, base_url)
+    return records
 
 
 async def _default_http_fetch(url: str, timeout: float = 20.0) -> str:
@@ -249,12 +290,14 @@ class Level0Harvester:
         max_concurrency: int = 50,
         delay_per_domain: float = 1.0,
         timeout: float = 20.0,
+        max_pages: int = 1,
         fetcher: Optional[AsyncFetcher] = None,
     ) -> None:
         self.store = store
         self.max_concurrency = max(1, int(max_concurrency))
         self.rate_limiter = PerDomainRateLimiter(delay_per_domain=delay_per_domain)
         self.timeout = float(timeout)
+        self.max_pages = max(1, int(max_pages))
         self.fetcher = fetcher
 
     async def _fetch(self, url: str) -> str:
@@ -270,8 +313,25 @@ class Level0Harvester:
     ) -> Dict[str, Any]:
         async with semaphore:
             try:
-                html = await self._fetch(target.url_albo_pretorio)
-                raw_items = _parse_metadata_from_html(html, target.url_albo_pretorio)
+                raw_items: List[Dict[str, Any]] = []
+                visited_urls = set()
+                current_url: Optional[str] = target.url_albo_pretorio
+
+                for page_idx in range(self.max_pages):
+                    if not current_url or current_url in visited_urls:
+                        break
+                    visited_urls.add(current_url)
+                    try:
+                        html = await self._fetch(current_url)
+                    except Exception:
+                        if page_idx == 0:
+                            raise
+                        break
+                    page_items, next_url = _parse_metadata_and_next(html, current_url)
+                    if not page_items and page_idx > 0:
+                        break
+                    raw_items.extend(page_items)
+                    current_url = next_url
                 enriched: List[Dict[str, Any]] = []
                 l1_count = 0
                 l2_count = 0

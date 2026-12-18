@@ -556,6 +556,10 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
                 x for x in audit_report["missing_cig_alerts"]
                 if (x.get("comune") or "").lower() == cs_low
             ]
+            fascicoli_view = [
+                x for x in audit_report.get("fascicoli_procedurali", [])
+                if (x.get("comune") or "").lower() == cs_low
+            ]
             atti_comune_rows = t_store.get_extracted_atti(
                 provincia=prov_filter, regione=reg_filter, nome_comune=comune_scope
             )
@@ -565,6 +569,7 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
             sup_view = audit_report["cross_entity_suppliers"]
             iban_view = audit_report["shared_iban_alerts"]
             cig_view = audit_report["missing_cig_alerts"]
+            fascicoli_view = audit_report.get("fascicoli_procedurali", [])
             atti_est_count = audit_report["extracted_atti_analyzed"]
 
         fed_kg = build_federated_knowledge_graph(
@@ -584,6 +589,7 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
         export_payload = json.dumps(
             {
                 "scope_comune": comune_scope,
+                "fascicoli_procedurali": fascicoli_view,
                 "cross_entity_suppliers": sup_view,
                 "cross_entity_smurfing_alerts": smurf_view,
                 "shared_iban_alerts": iban_view,
@@ -601,13 +607,27 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
         )
 
         st.markdown("---")
-        tab_audit, tab_search, tab_kg = st.tabs(
+        tab_audit, tab_fascicoli, tab_search, tab_kg = st.tabs(
             [
                 "🚨 Alert & Concentrazione",
+                f"📂 Fascicoli CIG ({len(fascicoli_view)})",
                 "🔎 Ricerca Ibrida FTS5 (Citazioni)",
                 "🕸️ Grafo Relazionale Interattivo",
             ]
         )
+
+        with tab_fascicoli:
+            st.subheader("Fascicoli Procedurali per CIG (Anti-Double-Counting)")
+            st.caption(
+                "Unifica Determinazione, Visto Contabile e Liquidazione sullo stesso `(Comune, CIG)` "
+                "evitando di sommare più volte lo stesso affidamento."
+            )
+            if fascicoli_view:
+                tot_evitato = sum(float(x.get("double_counting_evitato", 0.0)) for x in fascicoli_view)
+                st.metric("Double-Counting Evitato (Importo Lordo − Netto)", f"€ {tot_evitato:,.2f}")
+                st.dataframe(pd.DataFrame(fascicoli_view), use_container_width=True)
+            else:
+                st.info("Nessun fascicolo con CIG rilevato nell'ambito selezionato.")
 
         with tab_audit:
             st.subheader("Frazionamento / Sotto-Soglia Cross-Ente")

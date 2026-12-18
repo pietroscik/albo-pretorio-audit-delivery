@@ -211,6 +211,29 @@ def is_html_error_bytes(payload: bytes) -> bool:
     )
 
 
+def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List[str]:
+    """Estrae link diretti PDF/allegati da una pagina HTML di dettaglio OpenWeb/Halleyweb."""
+    import urllib.parse as _up
+
+    text = html_bytes.decode("utf-8", errors="replace")
+    candidates: List[str] = []
+    # 1. Cerca href verso getDoc.php, mc_attachment.php, .pdf, .p7m
+    for m in re.finditer(r'href\s*=\s*["\']([^"\']+)["\']', text, re.IGNORECASE):
+        href = m.group(1).strip()
+        low = href.lower()
+        if any(p in low for p in ("getdoc.php", "mc_attachment.php", ".pdf", ".p7m", "download")):
+            if not low.startswith(("javascript:", "mailto:", "#")):
+                full = _up.urljoin(base_url, href)
+                if full not in candidates:
+                    candidates.append(full)
+    # 2. Cerca onclick="window.open('mc_attachment.php?...')"
+    for m in re.finditer(r"['\"]([^'\"]*(?:mc_attachment\.php|getDoc\.php)[^'\"]*)['\"]", text, re.IGNORECASE):
+        full = _up.urljoin(base_url, m.group(1).strip())
+        if full not in candidates:
+            candidates.append(full)
+    return candidates
+
+
 def _select_pdf_url(atto_row: Dict[str, Any]) -> str:
     allegati_raw = atto_row.get("allegati_json") or "[]"
     try:
@@ -262,6 +285,11 @@ class Level1Worker:
         async with semaphore:
             try:
                 pdf_bytes = await self._download(url)
+                if is_html_error_bytes(pdf_bytes):
+                    # Se l'URL era una pagina di dettaglio (es. albo_dettagli_full.php), prova a risolvere il link PDF diretto
+                    resolved_pdfs = _extract_pdf_urls_from_detail_html(pdf_bytes, url)
+                    if resolved_pdfs:
+                        pdf_bytes = await self._download(resolved_pdfs[0])
                 if is_html_error_bytes(pdf_bytes):
                     self.store.update_ingestion_status(uid, "invalid_html_stub")
                     return {"outcome": "failed", "uid": uid, "error": "Risposta HTML di errore al posto del PDF"}
