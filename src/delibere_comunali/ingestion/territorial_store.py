@@ -98,6 +98,8 @@ CREATE INDEX IF NOT EXISTS idx_estratti_piva ON atti_estratti(piva);
 CREATE INDEX IF NOT EXISTS idx_estratti_iban ON atti_estratti(iban);
 CREATE INDEX IF NOT EXISTS idx_estratti_cig ON atti_estratti(cig);
 CREATE INDEX IF NOT EXISTS idx_estratti_sha256 ON atti_estratti(pdf_sha256);
+CREATE INDEX IF NOT EXISTS idx_meta_prov_status_triage ON atti_metadati(provincia, ingestion_status, triage_level, triage_score DESC);
+CREATE INDEX IF NOT EXISTS idx_estratti_prov_istat ON atti_estratti(provincia, codice_istat);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS atti_chunks_fts USING fts5(
     atto_uid UNINDEXED,

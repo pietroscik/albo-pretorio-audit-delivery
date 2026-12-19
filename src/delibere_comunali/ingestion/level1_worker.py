@@ -85,6 +85,8 @@ _BENEF_FALSE_POSITIVES = {
     "SETTORE AMMINISTRATIVO",
     "SOSTIENE",
     "ESECUTRICE DEI LAVORI",
+    "ESECUTRICE",
+    "PROVINCIALE",
     "DI CUI INNANZI",
     "PER",
 }
@@ -100,6 +102,7 @@ _BENEF_NOISE_SUBSTRINGS = (
     "AGGIUDICATARIA",
     "ESECUTRICE DEI LAVORI",
     "DI CUI INNANZI",
+    "NELLE MORE DELLA STIPULA",
 )
 
 
@@ -130,9 +133,9 @@ def normalize_beneficiario(nome: str) -> str:
         s = re.sub(sw, "", s, flags=re.IGNORECASE)
     s = re.sub(r"[^\w\s]", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
-    # Rimuovi artefatti di colonna/checkbox Halley ("H PLUXXE ITALIA", "H SANSEVERINO FRANCESCO", "H COOPERATIVA...")
+    # Rimuovi artefatti di colonna/checkbox Halley ("H PLUXXE ITALIA", "H A2A ENERGIA", "H COOPERATIVA...")
     s = re.sub(
-        r"^(?:H\s+(?=[A-Z]{3,}\b)|[A-Z0-9]\s+(?=(?:COOPERATIVA|CONSORZIO|ASSOCIAZIONE|FONDAZIONE|STUDIO|COMUNE|PROVINCIA|REGIONE|ISTITUTO)\b))",
+        r"^(?:H\s+(?=[A-Z0-9]{3,}\b)|[A-Z0-9]\s+(?=(?:COOPERATIVA|CONSORZIO|ASSOCIAZIONE|FONDAZIONE|STUDIO|COMUNE|PROVINCIA|REGIONE|ISTITUTO)\b))",
         "",
         s,
     )
@@ -276,14 +279,18 @@ def _default_native_pdf_text(pdf_bytes: bytes) -> str:
         return ""
 
 
-async def _default_bytes_fetch(url: str, timeout: float = 25.0) -> bytes:
+async def _default_bytes_fetch(url: str, timeout: float = 25.0, session: Any = None) -> bytes:
     headers = {"User-Agent": "AlboPretorioRegTechBot/2.0"}
     try:
         import aiohttp
 
-        client_timeout = aiohttp.ClientTimeout(total=timeout)
-        async with aiohttp.ClientSession(timeout=client_timeout, headers=headers) as session:
+        if session is not None:
             async with session.get(url) as resp:
+                resp.raise_for_status()
+                return await resp.read()
+        client_timeout = aiohttp.ClientTimeout(total=timeout)
+        async with aiohttp.ClientSession(timeout=client_timeout, headers=headers) as own_session:
+            async with own_session.get(url) as resp:
                 resp.raise_for_status()
                 return await resp.read()
     except ImportError:
@@ -453,16 +460,17 @@ class Level1Worker:
         self.fetcher = fetcher
         self.text_extractor = text_extractor or _default_native_pdf_text
 
-    async def _download(self, url: str) -> bytes:
+    async def _download(self, url: str, session: Any = None) -> bytes:
         await self.rate_limiter.acquire(url)
         if self.fetcher is not None:
             return await self.fetcher(url)
-        return await _default_bytes_fetch(url)
+        return await _default_bytes_fetch(url, session=session)
 
     async def _process_one(
         self,
         atto: Dict[str, Any],
         semaphore: asyncio.Semaphore,
+        session: Any = None,
     ) -> Dict[str, Any]:
         uid = atto["atto_uid"]
         url = _select_pdf_url(atto)
@@ -472,14 +480,14 @@ class Level1Worker:
 
         async with semaphore:
             try:
-                pdf_bytes = await self._download(url)
+                pdf_bytes = await self._download(url, session=session)
                 if is_html_error_bytes(pdf_bytes):
                     # Se l'URL era una pagina di dettaglio (es. albo_dettagli_full.php / mc_p_dettaglio.php),
                     # prova fino ai primi 3 link allegati ordinati per priorità finché uno restituisce un PDF reale
                     resolved_pdfs = _extract_pdf_urls_from_detail_html(pdf_bytes, url)
                     for cand_url in resolved_pdfs[:3]:
                         try:
-                            cand_bytes = await self._download(cand_url)
+                            cand_bytes = await self._download(cand_url, session=session)
                             if not is_html_error_bytes(cand_bytes):
                                 pdf_bytes = cand_bytes
                                 break
@@ -507,7 +515,7 @@ class Level1Worker:
                             },
                             new_status="parsed_l1",
                         )
-                        return {"outcome": "parsed", "uid": uid}
+                        return {"outcome": "parsed_l1", "uid": uid}
                     self.store.update_ingestion_status(uid, "invalid_html_stub")
                     return {"outcome": "failed", "uid": uid, "error": "Risposta HTML di errore al posto del PDF"}
 
@@ -590,7 +598,26 @@ class Level1Worker:
             limit=limit,
         )
         semaphore = asyncio.Semaphore(self.max_concurrency)
-        outcomes = await asyncio.gather(*(self._process_one(a, semaphore) for a in queued))
+        aio_session = None
+        if self.fetcher is None:
+            try:
+                import aiohttp
+
+                connector = aiohttp.TCPConnector(limit=self.max_concurrency, ttl_dns_cache=300)
+                aio_session = aiohttp.ClientSession(
+                    connector=connector,
+                    timeout=aiohttp.ClientTimeout(total=25.0),
+                    headers={"User-Agent": "AlboPretorioRegTechBot/2.0"},
+                )
+            except ImportError:
+                aio_session = None
+        try:
+            outcomes = await asyncio.gather(
+                *(self._process_one(a, semaphore, session=aio_session) for a in queued)
+            )
+        finally:
+            if aio_session is not None:
+                await aio_session.close()
 
         res = Level1BatchResult(processed=len(queued))
         for out in outcomes:

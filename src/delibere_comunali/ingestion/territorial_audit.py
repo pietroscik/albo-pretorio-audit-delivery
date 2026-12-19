@@ -86,12 +86,35 @@ def run_territorial_audit(
     by_iban: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     missing_cig_alerts: List[Dict[str, Any]] = []
 
+    # 0. Entity resolution: mappa denominazione -> P.IVA dominante così righe prive di P.IVA
+    # (es. "HALLEY CAMPANIA" o "IRPINIA AMBIENTE") confluiscono nello stesso fornitore canonico
+    name_piva_counts: Dict[str, Counter] = defaultdict(Counter)
+    compact_piva_counts: Dict[str, Counter] = defaultdict(Counter)
+    for r in rows:
+        piva = (r.get("piva") or "").strip()
+        benef = (r.get("beneficiario_norm") or "").strip()
+        if piva and benef and len(benef) >= 5:
+            name_piva_counts[benef][piva] += 1
+            compact = benef.replace(" ", "")
+            if len(compact) >= 6:
+                compact_piva_counts[compact][piva] += 1
+
+    name_to_piva: Dict[str, str] = {
+        k: cnt.most_common(1)[0][0] for k, cnt in name_piva_counts.items()
+    }
+    compact_to_piva: Dict[str, str] = {
+        k: cnt.most_common(1)[0][0] for k, cnt in compact_piva_counts.items()
+    }
+
     for r in rows:
         benef = (r.get("beneficiario_norm") or "").strip()
         piva = (r.get("piva") or "").strip()
         iban = (r.get("iban") or "").strip()
         cig = (r.get("cig") or "").strip()
         importo = r.get("importo_max")
+
+        if not piva and benef:
+            piva = name_to_piva.get(benef) or compact_to_piva.get(benef.replace(" ", ""), "")
 
         # Chiave deterministica cross-ente: preferisci P.IVA se presente, altrimenti beneficiario_norm
         supplier_key = f"PIVA:{piva}" if piva else benef
@@ -266,12 +289,18 @@ def run_territorial_audit(
     cross_entity_suppliers.sort(key=lambda x: (x["comuni_count"], x["total_spend"]), reverse=True)
     cross_entity_smurfing.sort(key=lambda x: x["total_spend"], reverse=True)
 
-    # 4. IBAN condiviso tra denominazioni beneficiarie diverse
+    # 4. IBAN condiviso tra denominazioni beneficiarie realmente diverse
     shared_iban_alerts: List[Dict[str, Any]] = []
     for iban, items in by_iban.items():
         distinct_benef = sorted({(i.get("beneficiario_norm") or "").strip() for i in items if (i.get("beneficiario_norm") or "").strip()})
+        # Riduce varianti prefisso/spazi della stessa società (es. "ECO" e "ECOAMBIENTE", "IRPINIA AMBIENTE" e "IRPINIAMBIENTE")
+        canonical_roots: List[str] = []
+        for name in sorted(distinct_benef, key=len, reverse=True):
+            comp = name.replace(" ", "")
+            if not any(comp in existing or existing in comp for existing in canonical_roots):
+                canonical_roots.append(comp)
         comuni_set = sorted({i.get("nome_comune") or i.get("codice_istat", "") for i in items})
-        if len(distinct_benef) >= 2:
+        if len(canonical_roots) >= 2:
             shared_iban_alerts.append(
                 {
                     "iban": iban,
