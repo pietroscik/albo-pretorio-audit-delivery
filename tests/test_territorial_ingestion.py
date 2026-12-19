@@ -922,14 +922,16 @@ def test_date_range_backfill_and_anac_importer(tmp_path):
         import_anac_dataset,
         run_territorial_audit,
     )
-    from delibere_comunali.ingestion.level0_harvester import _apply_date_range_to_seed_url
-
-    # 1. OpenWeb & Halleyweb date-range backfill URLs
-    ow = _apply_date_range_to_seed_url(
-        "https://servizi.comune.avella.av.it/openweb/albo/albo_pretorio_full.php",
-        date_from="2024-01-01",
-        date_to="2024-12-31",
+    from delibere_comunali.ingestion.level0_harvester import (
+        _apply_date_range_to_seed_url,
+        _build_openweb_csrf_url,
     )
+
+    # 1. Bare OpenWeb URL stays clean before CSRF (avoids HTTP 400); date filters are attached post-CSRF
+    bare_ow = "https://servizi.comune.avella.av.it/openweb/albo/albo_pretorio_full.php"
+    assert _apply_date_range_to_seed_url(bare_ow, date_from="2024-01-01", date_to="2024-12-31") == bare_ow
+    ow = _build_openweb_csrf_url(bare_ow, "tok123", date_from="2024-01-01", date_to="2024-12-31")
+    assert "CSRF=tok123" in ow
     assert "search_albo[DATA_ATTO_1]=2024-01-01" in ow
     assert "search_albo[DATA_ATTO_2]=2024-12-31" in ow
     assert "submit=Cerca" in ow
