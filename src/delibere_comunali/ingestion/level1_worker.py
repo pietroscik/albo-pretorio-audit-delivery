@@ -84,6 +84,9 @@ _BENEF_FALSE_POSITIVES = {
     "SETTORE FINANZIARIO",
     "SETTORE AMMINISTRATIVO",
     "SOSTIENE",
+    "ESECUTRICE DEI LAVORI",
+    "DI CUI INNANZI",
+    "PER",
 }
 
 _BENEF_NOISE_SUBSTRINGS = (
@@ -95,6 +98,8 @@ _BENEF_NOISE_SUBSTRINGS = (
     "SEGRETARIO COMUNALE",
     "PARTECIPATE",
     "AGGIUDICATARIA",
+    "ESECUTRICE DEI LAVORI",
+    "DI CUI INNANZI",
 )
 
 
@@ -105,9 +110,9 @@ def normalize_beneficiario(nome: str) -> str:
     s = nome.upper().strip()
     # Rimuovi suffisso burocratico Halleyweb ("- Progressivo Fornitore 123...")
     s = re.sub(r"[-–]?\s*PROGRESSIVO\s+FORNITORE.*$", "", s, flags=re.IGNORECASE)
-    # Rimuovi eventuali clausole descrittive accodate ("EUROPRINT PER ACQUISTO SCHEDE...")
+    # Rimuovi eventuali clausole descrittive o codici accodati ("EUROPRINT PER ACQUISTO...", "NETPHAROS CIG ...", "NETPHAROS PER IL")
     s = re.sub(
-        r"\s+PER\s+(?:ACQUISTO|FORNITURA|SERVIZI[OI]?|LAVORI|AFFIDAMENTO|LIQUIDAZIONE|INTERVENTO|MANUTENZIONE)\b.*$",
+        r"\s+(?:CIG|CUP|PER\s+(?:ACQUISTO|FORNITURA|SERVIZI[OI]?|LAVORI|AFFIDAMENTO|LIQUIDAZIONE|INTERVENTO|MANUTENZIONE|IL|LA|LO|L['’]|I|LE|GLI))\b.*$",
         "",
         s,
         flags=re.IGNORECASE,

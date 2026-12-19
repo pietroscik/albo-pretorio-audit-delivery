@@ -749,6 +749,11 @@ def test_normalize_beneficiario_filters_short_tokens_and_stopwords():
     assert normalize_beneficiario("SETTORE TECNICO") == ""
     assert normalize_beneficiario("AGGIUDICATARIA REP N") == ""
     assert normalize_beneficiario("SOSTIENE") == ""
+    assert normalize_beneficiario("ESECUTRICE DEI LAVORI") == ""
+    assert normalize_beneficiario("DI CUI INNANZI") == ""
+    assert normalize_beneficiario("PER") == ""
+    assert normalize_beneficiario("NETPHAROS CIG A009E1EC50 CUP") == "NETPHAROS"
+    assert normalize_beneficiario("NETPHAROS PER IL") == "NETPHAROS"
     assert normalize_beneficiario("HERA COMM S.R.L.") == "HERA COMM"
 
 
