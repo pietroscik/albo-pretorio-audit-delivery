@@ -473,7 +473,7 @@ def _apply_date_range_to_seed_url(
     pu = up.urlparse(url)
     qs = up.parse_qs(pu.query, keep_blank_values=True)
     u_low = url.lower()
-    if "openweb" in u_low or "albo_pretorio_full" in u_low:
+    if ("openweb" in u_low or "albo_pretorio_full" in u_low) and "csrf=" in u_low:
         if date_from:
             qs["search_albo[DATA_ATTO_1]"] = [date_from.strip()]
         if date_to:
@@ -524,6 +524,8 @@ async def _fetch_aiohttp_with_url(
     url: str,
     session: Any,
     timeout: float = 20.0,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
 ) -> tuple[str, str]:
     """Esegue GET con handshake OpenWeb CSRF/corrente e fallback Halleyweb gridev/storico/ZF."""
     url_low = (url or "").lower()
@@ -547,11 +549,11 @@ async def _fetch_aiohttp_with_url(
         html = await resp.text(errors="replace")
         eff_url = str(resp.url)
 
-    # 2. OpenWeb CSRF + fallback albo_pretorio.php
-    if is_openweb and "albo_dettagli" not in html.lower():
+    # 2. OpenWeb CSRF + filtri data storici + fallback albo_pretorio.php
+    if is_openweb and ("albo_dettagli" not in html.lower() or date_from or date_to):
         csrf = _extract_openweb_csrf_token(html)
         if csrf:
-            csrf_url = _build_openweb_csrf_url(eff_url, csrf)
+            csrf_url = _build_openweb_csrf_url(eff_url, csrf, date_from=date_from, date_to=date_to)
             async with session.get(csrf_url) as resp2:
                 if resp2.status < 400:
                     html2 = await resp2.text(errors="replace")
@@ -613,6 +615,8 @@ async def _default_http_fetch_with_url(
     url: str,
     timeout: float = 20.0,
     session: Any = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
 ) -> tuple[str, str]:
     """Fetcher HTTP asincrono che restituisce `(html_o_xml, effective_url)`."""
     headers = {
@@ -626,10 +630,14 @@ async def _default_http_fetch_with_url(
         import aiohttp
 
         if session is not None:
-            return await _fetch_aiohttp_with_url(url, session, timeout=timeout)
+            return await _fetch_aiohttp_with_url(
+                url, session, timeout=timeout, date_from=date_from, date_to=date_to
+            )
         client_timeout = aiohttp.ClientTimeout(total=timeout)
         async with aiohttp.ClientSession(timeout=client_timeout, headers=headers) as own_session:
-            return await _fetch_aiohttp_with_url(url, own_session, timeout=timeout)
+            return await _fetch_aiohttp_with_url(
+                url, own_session, timeout=timeout, date_from=date_from, date_to=date_to
+            )
     except ImportError:
         import http.cookiejar
 
@@ -741,7 +749,13 @@ class Level0Harvester:
         await self.rate_limiter.acquire(url)
         if self.fetcher is not None:
             return await self.fetcher(url), url
-        return await _default_http_fetch_with_url(url, timeout=self.timeout, session=session)
+        return await _default_http_fetch_with_url(
+            url,
+            timeout=self.timeout,
+            session=session,
+            date_from=self.date_from,
+            date_to=self.date_to,
+        )
 
     async def _harvest_one(
         self,
