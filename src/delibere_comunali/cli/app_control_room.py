@@ -163,11 +163,11 @@ def render_plotly_knowledge_graph(
     )
 
     color_map = {
-        "Comune": ("#1E3A8A", "diamond", 22),
-        "P_IVA": ("#DC2626", "circle", 15),
-        "Beneficiario": ("#D97706", "circle", 13),
-        "IBAN": ("#7C3AED", "square", 12),
-        "CIG": ("#0D9488", "triangle-up", 11),
+        "Comune": ("#1E3A8A", "diamond", 19),
+        "P_IVA": ("#DC2626", "circle", 13),
+        "Beneficiario": ("#D97706", "circle", 12),
+        "IBAN": ("#7C3AED", "square", 11),
+        "CIG": ("#0D9488", "triangle-up", 10),
         "Atto": ("#64748B", "circle", 8),
     }
 
@@ -182,7 +182,7 @@ def render_plotly_knowledge_graph(
 
     for group_key, items in grouped.items():
         if group_key == "Cross-Ente (≥2 Comuni)":
-            color, symbol, size = "#B91C1C", "star", 20
+            color, symbol, size = "#B91C1C", "star", 15
         else:
             color, symbol, size = color_map.get(group_key, ("#64748B", "circle", 10))
 
@@ -838,23 +838,54 @@ elif menu == "📈 Benchmarking Comuni":
             df_bench = pd.DataFrame(bench_rows)
             st.dataframe(df_bench, use_container_width=True)
 
+            max_chart_n = len(df_bench)
+            top_n = (
+                st.slider(
+                    "Numero Comuni nei grafici (Top N)",
+                    min_value=min(5, max_chart_n),
+                    max_value=max_chart_n,
+                    value=min(20, max_chart_n),
+                    step=1,
+                    key="bench_top_n",
+                )
+                if max_chart_n > 5
+                else max_chart_n
+            )
+            df_chart_spesa = df_bench.head(top_n)
+            df_chart_atti = df_bench.sort_values(
+                ["Atti Estratti", "Atti con CIG"], ascending=False
+            ).head(top_n)
+
             col_g1, col_g2 = st.columns(2)
             with col_g1:
                 fig_spesa = px.bar(
-                    df_bench,
+                    df_chart_spesa,
                     x="Comune",
                     y="Spesa Estratta (€)",
                     color="Fornitori P.IVA Unici",
-                    title="Spesa Estratta per Comune (€)",
+                    title=f"Top {top_n} Comuni per Spesa Netta (€)",
                 )
+                fig_spesa.update_layout(xaxis_tickangle=-40, margin=dict(b=110, r=20))
                 st.plotly_chart(fig_spesa, use_container_width=True)
             with col_g2:
                 fig_atti = px.bar(
-                    df_bench,
+                    df_chart_atti,
                     x="Comune",
                     y=["Atti Estratti", "Atti con CIG", "Fornitori P.IVA Unici"],
                     barmode="group",
-                    title="Copertura Atti, CIG e Fornitori P.IVA",
+                    title=f"Top {top_n} Comuni — Copertura Atti, CIG e P.IVA",
+                )
+                fig_atti.update_layout(
+                    xaxis_tickangle=-40,
+                    legend=dict(
+                        orientation="h",
+                        yanchor="top",
+                        y=1.08,
+                        xanchor="center",
+                        x=0.5,
+                        title_text="",
+                    ),
+                    margin=dict(b=110, r=20, t=70),
                 )
                 st.plotly_chart(fig_atti, use_container_width=True)
 

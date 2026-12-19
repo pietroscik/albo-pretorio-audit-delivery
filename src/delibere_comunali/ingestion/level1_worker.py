@@ -157,7 +157,7 @@ def extract_structured_entities_fast(text: str, doc_type: str = "") -> Dict[str,
                 benef_raw = cand
                 break
 
-    importi = extract_importi(text, doc_type or "unknown")
+    importi = _extract_dispositivo_importi(text, doc_type or "unknown")
     importo_max = max(importi) if importi else None
 
     return {
@@ -170,6 +170,54 @@ def extract_structured_entities_fast(text: str, doc_type: str = "") -> Dict[str,
         "importi": importi,
         "importo_max": importo_max,
     }
+
+
+_PREAMBLE_MACRO_FUND_RE = re.compile(
+    r"(?:pnrr|piano\s+nazionale\s+di\s+ripresa|fondo\s+nazionale|dotazione\s+finanziaria|"
+    r"decreto\s+ministeriale|d\.?\s*m\.?\s+n\.?|d\.?\s*p\.?\s*c\.?\s*m\.?|legge\s+di\s+bilancio|"
+    r"bilancio\s+di\s+previsione|rendiconto\s+della\s+gestione|stato\s+patrimoniale|"
+    r"accordo\s+per\s+la\s+coesione|fondo\s+di\s+rotazione|stanziamento\s+(?:regionale|nazionale|complessivo))",
+    re.IGNORECASE,
+)
+
+_DISPOSITIVO_SPLIT_RE = re.compile(
+    r"(?:^|\n)\s*(?:DETERMINA|DELIBERA|DISPONE|DECRETA)\b|\b(?:DETERMINA\s+DI|DELIBERA\s+DI)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_dispositivo_importi(text: str, doc_type: str = "unknown") -> List[float]:
+    """
+    Estrae gli importi privilegiando la sezione Dispositivo (`DETERMINA` / `DELIBERA` / `DISPONE`)
+    rispetto alla Premessa, così i richiami a fondi PNRR o bilanci da decine di milioni
+    nella premessa non sovrascrivono l'importo reale dell'affidamento/liquidazione.
+    """
+    if not text:
+        return []
+
+    # 1. Prova prima la sezione Dispositivo (ultimo blocco dopo DETERMINA/DELIBERA/DISPONE)
+    matches = list(_DISPOSITIVO_SPLIT_RE.finditer(text))
+    if matches:
+        disp_text = text[matches[-1].start() :]
+        disp_vals = extract_importi(disp_text, doc_type)
+        # Escludi macro-fondi >5M citati comunque in coda se c'è un contesto macro-fondo
+        if disp_vals:
+            filtered_disp = [
+                v for v in disp_vals if not (v >= 5_000_000.0 and _PREAMBLE_MACRO_FUND_RE.search(disp_text))
+            ]
+            if filtered_disp:
+                return filtered_disp
+            return disp_vals
+
+    # 2. Fallback sull'intero testo, rimuovendo macro-fondi >1M se il testo cita decreti/fondi/bilanci
+    all_vals = extract_importi(text, doc_type)
+    if not all_vals:
+        return []
+    if _PREAMBLE_MACRO_FUND_RE.search(text):
+        smaller = [v for v in all_vals if v < 5_000_000.0]
+        if smaller:
+            return smaller
+    return all_vals
 
 
 _PDFIUM_LOCK = threading.Lock()
@@ -310,7 +358,33 @@ def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List
     ):
         _add(m.group(1), is_high=True)
 
-    # 3. Cerca onclick="window.open('mc_attachment.php?...')" o getDoc.php
+    # 3. Cerca onclick="window.open('...')" (Halleyweb mc_attachment / mc_gridev_dettaglio / getDoc.php)
+    for m in re.finditer(
+        r"window\.open\(\s*['\"]([^'\"]+)['\"]",
+        text,
+        re.IGNORECASE,
+    ):
+        cand = m.group(1).strip()
+        cand_low = cand.lower()
+        if any(bad in cand_low for bad in ("infocert", "dike", "guida_p7m", "privacy", "cookie")):
+            continue
+        if any(
+            k in cand_low
+            for k in (
+                "mc_attachment",
+                "mc_gridev",
+                "mc_download",
+                "getdoc",
+                "doc.php",
+                "allegat",
+                "download",
+                "scarica",
+                ".pdf",
+                ".p7m",
+            )
+        ):
+            _add(cand, is_high=True)
+
     for m in re.finditer(
         r"['\"]([^'\"]*(?:mc_attachment\.php|getDoc\.php|[^'\"]+\.pdf(?:\.p7m)?)[^'\"]*)['\"]",
         text,

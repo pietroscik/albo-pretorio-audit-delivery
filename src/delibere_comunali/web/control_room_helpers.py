@@ -416,8 +416,8 @@ def build_plotly_network_data(
             raw_pos = nx.spring_layout(
                 g,
                 seed=42,
-                k=2.2 / max(1.0, math.sqrt(len(nodes_out))),
-                iterations=80,
+                k=2.6 / max(1.0, math.sqrt(len(nodes_out))),
+                iterations=100,
             )
             positions = {nid: (float(xy[0]), float(xy[1])) for nid, xy in raw_pos.items()}
         except ImportError:

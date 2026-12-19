@@ -783,6 +783,36 @@ def test_halley_gridev_xml_parser_and_next_page():
     ) == "https://halleyweb.com/c064028/zf/index.php/atti-amministrativi/determine?page=2"
 
 
+def test_dispositivo_first_amounts_and_gridev_window_open():
+    from delibere_comunali.ingestion.level1_worker import (
+        _extract_pdf_urls_from_detail_html,
+        extract_structured_entities_fast,
+    )
+
+    # Preamble cites € 20.000.000,00 PNRR fund, Dispositivo awards € 12.450,00
+    act_text = (
+        "PREMESSO CHE con Decreto Ministeriale PNRR è stata stanziata la somma di € 20.000.000,00 "
+        "per i Comuni della Regione Campania;\n"
+        "DETERMINA\n"
+        "1. Di liquidare alla ditta ROSSI S.R.L. P.IVA 02626510644 CIG B123456789 "
+        "l'importo complessivo di € 12.450,00 IVA inclusa."
+    )
+    ent = extract_structured_entities_fast(act_text, doc_type="Determinazione")
+    assert ent["importo_max"] == 12450.0
+
+    gridev_html = b"""
+    <html><body>
+      <button onclick="window.open('https://www.firma.infocert.it/dike')">Dike</button>
+      <a href="#" onclick="window.open('mc_gridev_attachment.php?x=&id_doc=991')">Scarica</a>
+    </body></html>
+    """
+    urls = _extract_pdf_urls_from_detail_html(
+        gridev_html, "https://halleyweb.com/c064012/mc/mc_gridev_dettaglio.php?x=&id_pubbl=4830"
+    )
+    assert urls == ["https://halleyweb.com/c064012/mc/mc_gridev_attachment.php?x=&id_doc=991"]
+
+
+
 
 
 
