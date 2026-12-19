@@ -611,7 +611,8 @@ def main():
 @click.option("--max-concurrency", default=50, type=int, help="Comuni in parallelo.")
 @click.option("--delay-per-domain", default=1.0, type=float, help="Delay (s) per singolo dominio.")
 @click.option("--max-pages", default=1, type=int, help="Numero massimo di pagine lista da seguire per comune.")
-def ingest_l0(db: str, mapping: str, provincia: str, regione: str, limit: int, max_concurrency: int, delay_per_domain: float, max_pages: int):
+@click.option("--include-storico", is_flag=True, default=False, help="Include anche l'archivio storico Halleyweb (sto=1 / delibere) per raccogliere più atti per ente.")
+def ingest_l0(db: str, mapping: str, provincia: str, regione: str, limit: int, max_concurrency: int, delay_per_domain: float, max_pages: int, include_storico: bool):
     """
     Ingestion territoriale v2 Livello 0: raccoglie in parallelo solo i metadati
     e applica il Triage (L0_SKIP / L1_NATIVE / L2_PRIORITY) senza scaricare PDF.
@@ -638,6 +639,7 @@ def ingest_l0(db: str, mapping: str, provincia: str, regione: str, limit: int, m
         max_concurrency=max_concurrency,
         delay_per_domain=delay_per_domain,
         max_pages=max_pages,
+        include_storico=include_storico,
     )
     res = asyncio.run(harvester.harvest_targets(targets, scope=scope))
     click.echo(

@@ -669,6 +669,7 @@ class Level0Harvester:
         delay_per_domain: float = 1.0,
         timeout: float = 20.0,
         max_pages: int = 1,
+        include_storico: bool = False,
         fetcher: Optional[AsyncFetcher] = None,
     ) -> None:
         self.store = store
@@ -676,6 +677,7 @@ class Level0Harvester:
         self.rate_limiter = PerDomainRateLimiter(delay_per_domain=delay_per_domain)
         self.timeout = float(timeout)
         self.max_pages = max(1, int(max_pages))
+        self.include_storico = bool(include_storico)
         self.fetcher = fetcher
 
     async def _fetch(self, url: str) -> str:
@@ -699,7 +701,16 @@ class Level0Harvester:
             try:
                 raw_items: List[Dict[str, Any]] = []
                 visited_urls = set()
-                current_url: Optional[str] = target.url_albo_pretorio
+
+                seed_urls: List[str] = [target.url_albo_pretorio]
+                if self.include_storico and target.url_albo_pretorio:
+                    u_low = target.url_albo_pretorio.lower()
+                    if "halleyweb.com" in u_low and "mc_p_ricerca" in u_low and "sto=1" not in u_low:
+                        seed_urls.append(up.urljoin(target.url_albo_pretorio, "mc_p_ricerca.php?servizio=&sto=1"))
+                    elif "halleyweb.com" in u_low and "mc_gridev_messi" in u_low:
+                        seed_urls.append(up.urljoin(target.url_albo_pretorio, "mc_gridev_messi_datigrid.php?sto=1&x="))
+                    elif "halleyweb.com" in u_low and "/atti-amministrativi/determine" in u_low:
+                        seed_urls.append(target.url_albo_pretorio.replace("/determine", "/delibere"))
 
                 aio_session = None
                 if self.fetcher is None:
@@ -720,22 +731,24 @@ class Level0Harvester:
                         aio_session = None
 
                 try:
-                    for page_idx in range(self.max_pages):
-                        if not current_url or current_url in visited_urls:
-                            break
-                        visited_urls.add(current_url)
-                        try:
-                            html, eff_url = await self._fetch_with_url(current_url, session=aio_session)
-                        except Exception:
-                            if page_idx == 0:
-                                raise
-                            break
-                        visited_urls.add(eff_url)
-                        page_items, next_url = _parse_metadata_and_next(html, eff_url)
-                        if not page_items and page_idx > 0:
-                            break
-                        raw_items.extend(page_items)
-                        current_url = next_url
+                    for seed_idx, seed_url in enumerate(seed_urls):
+                        current_url: Optional[str] = seed_url
+                        for page_idx in range(self.max_pages):
+                            if not current_url or current_url in visited_urls:
+                                break
+                            visited_urls.add(current_url)
+                            try:
+                                html, eff_url = await self._fetch_with_url(current_url, session=aio_session)
+                            except Exception:
+                                if seed_idx == 0 and page_idx == 0:
+                                    raise
+                                break
+                            visited_urls.add(eff_url)
+                            page_items, next_url = _parse_metadata_and_next(html, eff_url)
+                            if not page_items and page_idx > 0:
+                                break
+                            raw_items.extend(page_items)
+                            current_url = next_url
                 finally:
                     if aio_session is not None:
                         await aio_session.close()

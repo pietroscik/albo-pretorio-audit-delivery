@@ -647,7 +647,7 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
             if fascicoli_view:
                 tot_evitato = sum(float(x.get("double_counting_evitato", 0.0)) for x in fascicoli_view)
                 st.metric("Double-Counting Evitato (Importo Lordo − Netto)", f"€ {tot_evitato:,.2f}")
-                st.dataframe(pd.DataFrame(fascicoli_view), use_container_width=True)
+                st.dataframe(pd.DataFrame(fascicoli_view), width="stretch")
 
                 cig_opts = [f"{x['cig']} — {x['comune']} (€ {x['importo_fascicolo']:,.2f})" for x in fascicoli_view[:100]]
                 sel_cig_idx = st.selectbox(
@@ -691,13 +691,13 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
         with tab_audit:
             st.subheader("Frazionamento / Sotto-Soglia Cross-Ente")
             if smurf_view:
-                st.dataframe(pd.DataFrame(smurf_view), use_container_width=True)
+                st.dataframe(pd.DataFrame(smurf_view), width="stretch")
             else:
                 st.success("Nessun alert di frazionamento cross-ente oltre soglia nell'ambito selezionato.")
 
             st.subheader("Concentrazione Fornitori Multi-Comune (chiave P.IVA / Beneficiario)")
             if sup_view:
-                st.dataframe(pd.DataFrame(sup_view), use_container_width=True)
+                st.dataframe(pd.DataFrame(sup_view), width="stretch")
 
                 sup_opts = [
                     f"{s.get('piva') or 'NO-PIVA'} — {s['beneficiario_norm']} ({s['comuni_count']} comuni, € {s['total_spend']:,.2f})"
@@ -746,13 +746,13 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
             with c_ib:
                 st.subheader("IBAN Condivisi tra Beneficiari Distinti")
                 if iban_view:
-                    st.dataframe(pd.DataFrame(iban_view), use_container_width=True)
+                    st.dataframe(pd.DataFrame(iban_view), width="stretch")
                 else:
                     st.success("Nessun IBAN condiviso anomalo.")
             with c_cig:
                 st.subheader("Atti ≥ €5.000 Privi di CIG")
                 if cig_view:
-                    st.dataframe(pd.DataFrame(cig_view), use_container_width=True)
+                    st.dataframe(pd.DataFrame(cig_view), width="stretch")
                 else:
                     st.success("Nessun atto rilevante privo di CIG.")
 
@@ -771,7 +771,7 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
                     limit=20,
                 )
                 if hits:
-                    st.dataframe(pd.DataFrame(hits), use_container_width=True)
+                    st.dataframe(pd.DataFrame(hits), width="stretch")
                 else:
                     st.warning("Nessuna citazione trovata per la query inserita.")
 
@@ -807,7 +807,7 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
                 include_isolated=show_iso_v2,
             )
             if fig_kg is not None:
-                st.plotly_chart(fig_kg, use_container_width=True)
+                st.plotly_chart(fig_kg, width="stretch")
             else:
                 st.info("Nessun nodo disponibile nel grafo per l'ambito selezionato.")
             with st.expander("📊 Statistiche Grafo Federato"):
@@ -836,7 +836,7 @@ elif menu == "📈 Benchmarking Comuni":
             st.warning("Nessun comune trovato per i filtri selezionati.")
         else:
             df_bench = pd.DataFrame(bench_rows)
-            st.dataframe(df_bench, use_container_width=True)
+            st.dataframe(df_bench, width="stretch")
 
             max_chart_n = len(df_bench)
             top_n = (
@@ -866,7 +866,7 @@ elif menu == "📈 Benchmarking Comuni":
                     title=f"Top {top_n} Comuni per Spesa Netta (€)",
                 )
                 fig_spesa.update_layout(xaxis_tickangle=-40, margin=dict(b=110, r=20))
-                st.plotly_chart(fig_spesa, use_container_width=True)
+                st.plotly_chart(fig_spesa, width="stretch")
             with col_g2:
                 fig_atti = px.bar(
                     df_chart_atti,
@@ -887,7 +887,7 @@ elif menu == "📈 Benchmarking Comuni":
                     ),
                     margin=dict(b=110, r=20, t=70),
                 )
-                st.plotly_chart(fig_atti, use_container_width=True)
+                st.plotly_chart(fig_atti, width="stretch")
 
             st.download_button(
                 "📥 Esporta Benchmarking (CSV)",
@@ -950,7 +950,7 @@ elif menu == "🕸️ Knowledge Graph Relazionale":
                 include_isolated=show_iso_tab,
             )
             if fig_live is not None:
-                st.plotly_chart(fig_live, use_container_width=True)
+                st.plotly_chart(fig_live, width="stretch")
                 s_kg = fed_kg_live["stats"]
                 m1, m2, m3, m4 = st.columns(4)
                 m1.metric("Nodi Totali", s_kg["node_count"])
@@ -1032,7 +1032,7 @@ elif menu == "📊 Dashboard Direzionale":
                 labels={"importo_clean": "Euro", "anno_mese": "Mese"},
             )
             fig_trend.update_layout(height=380)
-            st.plotly_chart(fig_trend, use_container_width=True)
+            st.plotly_chart(fig_trend, width="stretch")
         else:
             st.info("Date atto non disponibili per costruire la serie storica mensile.")
 
@@ -1043,7 +1043,7 @@ elif menu == "📊 Dashboard Direzionale":
         if not cat_counts.empty:
             fig_pie = px.pie(cat_counts, names="category", values="count", hole=0.4)
             fig_pie.update_layout(height=380, showlegend=False)
-            st.plotly_chart(fig_pie, use_container_width=True)
+            st.plotly_chart(fig_pie, width="stretch")
 
     st.markdown("---")
     c_ben, c_rup, c_cap = st.columns(3)
@@ -1137,10 +1137,10 @@ elif menu == "🔎 Esploratore Atti (Audit)":
     if MATPLOTLIB_AVAILABLE and "risk_score" in available_cols and not table_df.empty:
         st.dataframe(
             table_df.style.background_gradient(subset=["risk_score"], cmap="Reds", vmin=0, vmax=100),
-            use_container_width=True,
+            width="stretch",
         )
     else:
-        st.dataframe(table_df, use_container_width=True)
+        st.dataframe(table_df, width="stretch")
 
     st.download_button(
         "📥 Scarica Selezione (CSV)",
@@ -1317,7 +1317,7 @@ elif menu == "🕵️ Analisi Antifrode & Anomalie":
                         color_continuous_scale="Reds",
                     )
                     fig_anomalie.update_layout(height=350, yaxis={"categoryorder": "total ascending"})
-                    st.plotly_chart(fig_anomalie, use_container_width=True)
+                    st.plotly_chart(fig_anomalie, width="stretch")
                 else:
                     st.info("Nessuna etichetta testuale di anomalia disponibile.")
 
@@ -1339,7 +1339,7 @@ elif menu == "🕵️ Analisi Antifrode & Anomalie":
                     color_continuous_scale="Reds",
                 )
                 fig_risk.update_layout(height=350)
-                st.plotly_chart(fig_risk, use_container_width=True)
+                st.plotly_chart(fig_risk, width="stretch")
 
             st.markdown("---")
             min_risk = st.slider("🎯 Filtra per Risk Score Minimo:", 0, 100, 25, 5)
@@ -1350,7 +1350,7 @@ elif menu == "🕵️ Analisi Antifrode & Anomalie":
                 for c in ["risk_score", "anomalie_rilevate", "beneficiario_norm", "importo_clean", "data_atto", "pdf_name", "cig"]
                 if c in df_f_anom.columns
             ]
-            st.dataframe(df_f_anom[cols_disp], use_container_width=True, height=400)
+            st.dataframe(df_f_anom[cols_disp], width="stretch", height=400)
         else:
             st.success("🎉 Nessuna anomalia statistica rilevata in `atti_audited.csv`.")
     else:
