@@ -971,14 +971,45 @@ def is_valid_iban(iban: str) -> bool:
     return int(numeric) % 97 == 1
 
 
+_LETTERHEAD_ENTE_RE = re.compile(
+    r"\b(?:COMUNE\s+DI|PROVINCIA\s+DI|CITT[AÀ]\s+DI|MUNICIPIO|AMMINISTRAZIONE\s+COMUNALE)\b",
+    re.IGNORECASE,
+)
+
+
+_SUPPLIER_CTX_RE = re.compile(
+    r"\b(?:DITTA|IMPRESA|SOCIET[AÀ]|FORNITORE|BENEFICIARIO|OPERATORE|DETERMINA|LIQUIDARE|AFFIDARE)\b",
+    re.IGNORECASE,
+)
+
+
 def extract_valid_piva(text: str, exclude_pivas: Optional[set] = None) -> str:
-    """Estrae la prima Partita IVA italiana valida (checksum verificato) dal testo."""
+    """
+    Estrae la Partita IVA italiana valida (checksum verificato) del fornitore/beneficiario.
+    Se il documento contiene più P.IVA valide e la prima compare nell'intestazione comunale
+    (`COMUNE DI ...` nei primi 900 caratteri), preferisce la P.IVA del fornitore nel corpo dell'atto.
+    """
     excluded = exclude_pivas or set()
-    for m in RX_PIVA.finditer(text or ""):
+    raw = text or ""
+    valid_matches: List[tuple[int, str]] = []
+    seen = set()
+    for m in RX_PIVA.finditer(raw):
         cand = m.group(1)
-        if cand not in excluded and is_valid_italian_piva(cand):
-            return cand
-    return ""
+        if cand not in excluded and cand not in seen and is_valid_italian_piva(cand):
+            seen.add(cand)
+            valid_matches.append((m.start(), cand))
+    if not valid_matches:
+        return ""
+    if len(valid_matches) == 1:
+        return valid_matches[0][1]
+
+    for pos, cand in valid_matches:
+        if pos < 900:
+            ctx = raw[max(0, pos - 90) : pos]
+            if _LETTERHEAD_ENTE_RE.search(ctx) and not _SUPPLIER_CTX_RE.search(ctx):
+                continue
+        return cand
+    return valid_matches[0][1]
 
 
 def extract_valid_cf(text: str, exclude_cfs: Optional[set] = None) -> str:

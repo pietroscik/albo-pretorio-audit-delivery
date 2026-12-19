@@ -47,6 +47,89 @@ _NON_PROCUREMENT_KEYWORDS = (
 )
 
 
+ROLE_OPERATORE_ECONOMICO = "Operatore Economico"
+ROLE_PARTECIPATA = "Partecipata / In-House"
+ROLE_ENTE_PUBBLICO = "Ente Pubblico / Stazione Appaltante"
+
+_ENTE_PUBBLICO_KEYWORDS = (
+    "COMUNE DI",
+    "PROVINCIA DI",
+    "REGIONE ",
+    "UNIONE DEI COMUNI",
+    "COMUNITA MONTANA",
+    "PERSONALE DIPENDENTE",
+    "DIPENDENTI COMUNALI",
+    "TESORERIA",
+    "INPS",
+    "INAIL",
+    "AGENZIA DELLE ENTRATE",
+    "MINISTERO",
+    "PREFETTURA",
+    "QUESTURA",
+    "AZIENDA SANITARIA",
+    "ASL ",
+    "ISTITUTO COMPRENSIVO",
+    "UNIVERSITA",
+    "CONSORZIO INTERCOMUNALE",
+    "AMBITO TERRITORIALE",
+    "AUTORITA DI BACINO",
+)
+
+_PARTECIPATA_KEYWORDS = (
+    "IRPINIAMBIENTE",
+    "IRPINIA AMBIENTE",
+    "ALTO CALORE",
+    "ASIA ",
+    "ACOS ",
+    "SOGESID",
+    "CONSIP",
+    "ASMEL",
+    "FORMEZ",
+    "ANAC",
+    "POSTE ITALIANE",
+    "ENEL",
+    "A2A",
+    "HERA COMM",
+    "IREN",
+    "ACEA",
+    "TERNA",
+    "SNAM",
+    "TRENITALIA",
+    "AIR CAMPANIA",
+    "EAV",
+    "S C P A",
+    "IN HOUSE",
+    "SOCIETA PUBBLICA",
+)
+
+
+def classify_entity_role(
+    beneficiario_norm: str = "",
+    piva: str = "",
+    observed_names: Optional[List[str]] = None,
+    is_municipal_header_piva: bool = False,
+) -> str:
+    """
+    Classifica il ruolo istituzionale del soggetto in tre categorie RegTech:
+    - `Ente Pubblico / Stazione Appaltante` (enti locali, PA, personale interno, P.IVA intestazione ente)
+    - `Partecipata / In-House` (società in-house, multi-utility pubbliche, centrali di committenza)
+    - `Operatore Economico` (fornitori privati di mercato)
+    """
+    if is_municipal_header_piva:
+        return ROLE_ENTE_PUBBLICO
+
+    candidates = [beneficiario_norm or ""] + list(observed_names or [])
+    joined = " | ".join(c.upper().strip() for c in candidates if c and c.strip())
+    if not joined:
+        return ROLE_OPERATORE_ECONOMICO
+
+    if any(kw in joined for kw in _ENTE_PUBBLICO_KEYWORDS):
+        return ROLE_ENTE_PUBBLICO
+    if any(kw in joined for kw in _PARTECIPATA_KEYWORDS):
+        return ROLE_PARTECIPATA
+    return ROLE_OPERATORE_ECONOMICO
+
+
 def run_territorial_audit(
     store: TerritorialStore,
     provincia: Optional[str] = None,
@@ -86,14 +169,31 @@ def run_territorial_audit(
     by_iban: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     missing_cig_alerts: List[Dict[str, Any]] = []
 
-    # 0. Entity resolution: mappa denominazione -> P.IVA dominante così righe prive di P.IVA
+    # 0. Auto-rilevamento P.IVA istituzionali di intestazione comunale:
+    # una P.IVA che compare con "PERSONALE DIPENDENTE" / "COMUNE DI" / "TESORERIA" oppure
+    # con >=6 denominazioni distinte dentro lo stesso Comune è la P.IVA dell'Ente emittente.
+    piva_comune_names: Dict[tuple, set] = defaultdict(set)
+    municipal_header_pivas: set = set()
+    for r in rows:
+        piva = (r.get("piva") or "").strip()
+        benef = (r.get("beneficiario_norm") or "").strip()
+        istat = (r.get("codice_istat") or "").strip()
+        if piva and benef:
+            piva_comune_names[(piva, istat)].add(benef)
+            if any(kw in benef for kw in ("PERSONALE DIPENDENTE", "DIPENDENTI COMUNALI", "COMUNE DI", "TESORERIA")):
+                municipal_header_pivas.add(piva)
+    for (piva, _istat), names_set in piva_comune_names.items():
+        if len(names_set) >= 6:
+            municipal_header_pivas.add(piva)
+
+    # 0b. Entity resolution: mappa denominazione -> P.IVA dominante così righe prive di P.IVA
     # (es. "HALLEY CAMPANIA" o "IRPINIA AMBIENTE") confluiscono nello stesso fornitore canonico
     name_piva_counts: Dict[str, Counter] = defaultdict(Counter)
     compact_piva_counts: Dict[str, Counter] = defaultdict(Counter)
     for r in rows:
         piva = (r.get("piva") or "").strip()
         benef = (r.get("beneficiario_norm") or "").strip()
-        if piva and benef and len(benef) >= 5:
+        if piva and piva not in municipal_header_pivas and benef and len(benef) >= 5:
             name_piva_counts[benef][piva] += 1
             compact = benef.replace(" ", "")
             if len(compact) >= 6:
@@ -186,14 +286,23 @@ def run_territorial_audit(
         pivas = sorted({(i.get("piva") or "").strip() for i in uniq_items if (i.get("piva") or "").strip()})
         cups = sorted({(i.get("cup") or "").strip() for i in uniq_items if (i.get("cup") or "").strip()})
         bens = sorted({(i.get("beneficiario_norm") or "").strip() for i in uniq_items if (i.get("beneficiario_norm") or "").strip()})
+        f_piva = pivas[0] if pivas else ""
+        f_ben = bens[0] if bens else ""
+        f_role = classify_entity_role(
+            f_ben,
+            piva=f_piva,
+            observed_names=bens,
+            is_municipal_header_piva=bool(f_piva and f_piva in municipal_header_pivas),
+        )
         fascicoli_procedurali.append(
             {
                 "comune": uniq_items[0].get("nome_comune") or istat_k,
                 "codice_istat": istat_k,
                 "cig": cig_k,
                 "cup": cups[0] if cups else "",
-                "piva": pivas[0] if pivas else "",
-                "beneficiario_norm": bens[0] if bens else "",
+                "piva": f_piva,
+                "beneficiario_norm": f_ben,
+                "entity_role": f_role,
                 "atti_collegati": len(uniq_items),
                 "fasi": fasi,
                 "importo_fascicolo": imp_net,
@@ -257,11 +366,18 @@ def run_territorial_audit(
             if name_counts
             else supplier_key
         )
+        entity_role = classify_entity_role(
+            display_benef,
+            piva=piva_val,
+            observed_names=names,
+            is_municipal_header_piva=bool(piva_val and piva_val in municipal_header_pivas),
+        )
 
         entry = {
             "supplier_key": supplier_key,
             "piva": piva_val,
             "beneficiario_norm": display_benef,
+            "entity_role": entity_role,
             "denominazioni_osservate": names,
             "comuni_count": len(comuni_set),
             "comuni": comuni_set,
@@ -273,8 +389,13 @@ def run_territorial_audit(
         }
         cross_entity_suppliers.append(entry)
 
-        # Sotto-soglia cross-ente: ogni singolo fascicolo/atto è sotto soglia, ma il totale netto territoriale la supera
-        if dedup_amounts and max_single < sotto_soglia_threshold and total_spend >= sotto_soglia_threshold:
+        # Sotto-soglia cross-ente: escludi gli Enti Pubblici / Stazioni Appaltanti (stipendi/trasferimenti interni)
+        if (
+            entity_role != ROLE_ENTE_PUBBLICO
+            and dedup_amounts
+            and max_single < sotto_soglia_threshold
+            and total_spend >= sotto_soglia_threshold
+        ):
             cross_entity_smurfing.append(
                 {
                     **entry,
@@ -288,6 +409,20 @@ def run_territorial_audit(
 
     cross_entity_suppliers.sort(key=lambda x: (x["comuni_count"], x["total_spend"]), reverse=True)
     cross_entity_smurfing.sort(key=lambda x: x["total_spend"], reverse=True)
+
+    # Riepilogo istituzionale per ruolo (Operatore Economico vs Partecipata/In-House vs Ente Pubblico)
+    institutional_breakdown: Dict[str, Dict[str, Any]] = {
+        ROLE_OPERATORE_ECONOMICO: {"suppliers_count": 0, "total_spend": 0.0, "atti_count": 0},
+        ROLE_PARTECIPATA: {"suppliers_count": 0, "total_spend": 0.0, "atti_count": 0},
+        ROLE_ENTE_PUBBLICO: {"suppliers_count": 0, "total_spend": 0.0, "atti_count": 0},
+    }
+    for s in cross_entity_suppliers:
+        bucket = institutional_breakdown.setdefault(
+            s["entity_role"], {"suppliers_count": 0, "total_spend": 0.0, "atti_count": 0}
+        )
+        bucket["suppliers_count"] += 1
+        bucket["total_spend"] = round(bucket["total_spend"] + float(s["total_spend"]), 2)
+        bucket["atti_count"] += int(s["atti_count"])
 
     # 4. IBAN condiviso tra denominazioni beneficiarie realmente diverse
     shared_iban_alerts: List[Dict[str, Any]] = []
@@ -313,6 +448,7 @@ def run_territorial_audit(
     return {
         "territorial_summary": summary,
         "extracted_atti_analyzed": len(rows),
+        "institutional_breakdown": institutional_breakdown,
         "fascicoli_procedurali": fascicoli_procedurali,
         "cross_entity_suppliers": cross_entity_suppliers,
         "cross_entity_smurfing_alerts": cross_entity_smurfing,

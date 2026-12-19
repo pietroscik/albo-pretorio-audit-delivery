@@ -857,6 +857,63 @@ def test_entity_resolution_and_iban_prefix_dedup(tmp_path):
     assert rep["shared_iban_alerts"] == []
 
 
+def test_institutional_entity_classification_and_letterhead_piva(tmp_path):
+    from delibere_comunali.ingestion.territorial_audit import (
+        ROLE_ENTE_PUBBLICO,
+        ROLE_OPERATORE_ECONOMICO,
+        ROLE_PARTECIPATA,
+        classify_entity_role,
+        run_territorial_audit,
+    )
+    from delibere_comunali.ingestion.territorial_store import TerritorialStore
+    from delibere_comunali.patterns.albo_patterns import extract_valid_piva
+
+    # 1. Letterhead P.IVA skipped when supplier P.IVA is present in the body
+    doc = (
+        "COMUNE DI AVELLA\nP.IVA 00248800641\n"
+        "DETERMINA\nDi liquidare alla società HALLEY CAMPANIA P.IVA 01583190648 la somma di € 5.000,00."
+    )
+    assert extract_valid_piva(doc) == "01583190648"
+    # Single institutional P.IVA still kept
+    assert extract_valid_piva("COMUNE DI AVELLA P.IVA 00248800641 - Liquidazione personale dipendente") == "00248800641"
+
+    # 2. Direct role classification
+    assert classify_entity_role("PERSONALE DIPENDENTE") == ROLE_ENTE_PUBBLICO
+    assert classify_entity_role("IRPINIAMBIENTE") == ROLE_PARTECIPATA
+    assert classify_entity_role("HALLEY CAMPANIA") == ROLE_OPERATORE_ECONOMICO
+
+    # 3. Audit attaches entity_role, institutional_breakdown, and excludes Ente Pubblico from smurfing alerts
+    csv_path = tmp_path / "comuni.csv"
+    csv_path.write_text(
+        "codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url_albo_pretorio,scraper_adapter,is_active,homepage_url\n"
+        "064007,Avella,AV,Campania,A508,,https://a,halley_adapter,1,\n"
+        "064010,Baiano,AV,Campania,A580,,https://b,halley_adapter,1,\n",
+        encoding="utf-8",
+    )
+    store = TerritorialStore(db_path=tmp_path / "inst.db")
+    store.upsert_comuni_from_csv(csv_path)
+    store.upsert_atti_batch([
+        {"atto_uid": "p1", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "oggetto": "Stipendi", "dettaglio_url": "https://a/p1"},
+        {"atto_uid": "p2", "codice_istat": "064010", "nome_comune": "Baiano", "provincia": "AV", "oggetto": "Stipendi", "dettaglio_url": "https://b/p2"},
+        {"atto_uid": "r1", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "oggetto": "Rifiuti", "dettaglio_url": "https://a/r1"},
+        {"atto_uid": "r2", "codice_istat": "064010", "nome_comune": "Baiano", "provincia": "AV", "oggetto": "Rifiuti", "dettaglio_url": "https://b/r2"},
+    ])
+    # Municipal own P.IVA across 2 towns with €25k each -> total €50k > €40k threshold, must NOT raise smurfing alert
+    store.save_extraction_result({"atto_uid": "p1", "codice_istat": "064007", "provincia": "AV", "piva": "00248800641", "beneficiario_norm": "PERSONALE DIPENDENTE", "importo_max": 25000.0, "pdf_sha256": "ps1"})
+    store.save_extraction_result({"atto_uid": "p2", "codice_istat": "064010", "provincia": "AV", "piva": "00248800641", "beneficiario_norm": "PERSONALE DIPENDENTE", "importo_max": 25000.0, "pdf_sha256": "ps2"})
+    store.save_extraction_result({"atto_uid": "r1", "codice_istat": "064007", "provincia": "AV", "piva": "02626510644", "beneficiario_norm": "IRPINIAMBIENTE", "importo_max": 10000.0, "pdf_sha256": "rs1"})
+    store.save_extraction_result({"atto_uid": "r2", "codice_istat": "064010", "provincia": "AV", "piva": "02626510644", "beneficiario_norm": "IRPINIAMBIENTE", "importo_max": 15000.0, "pdf_sha256": "rs2"})
+
+    rep = run_territorial_audit(store, provincia="AV", sotto_soglia_threshold=40000.0)
+    by_piva = {s["piva"]: s for s in rep["cross_entity_suppliers"]}
+    assert by_piva["00248800641"]["entity_role"] == ROLE_ENTE_PUBBLICO
+    assert by_piva["02626510644"]["entity_role"] == ROLE_PARTECIPATA
+    assert rep["cross_entity_smurfing_alerts"] == []
+    assert rep["institutional_breakdown"][ROLE_ENTE_PUBBLICO]["suppliers_count"] == 1
+    assert rep["institutional_breakdown"][ROLE_PARTECIPATA]["suppliers_count"] == 1
+
+
+
 
 
 

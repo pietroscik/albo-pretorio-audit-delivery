@@ -695,21 +695,53 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
             else:
                 st.success("Nessun alert di frazionamento cross-ente oltre soglia nell'ambito selezionato.")
 
-            st.subheader("Concentrazione Fornitori Multi-Comune (chiave P.IVA / Beneficiario)")
+            st.subheader("Concentrazione Soggetti Multi-Comune (per Ruolo Istituzionale)")
             if sup_view:
-                st.dataframe(pd.DataFrame(sup_view), width="stretch")
+                inst_bd = audit_report.get("institutional_breakdown") or {}
+                if inst_bd:
+                    ic1, ic2, ic3 = st.columns(3)
+                    op = inst_bd.get("Operatore Economico", {})
+                    pa_part = inst_bd.get("Partecipata / In-House", {})
+                    ente_p = inst_bd.get("Ente Pubblico / Stazione Appaltante", {})
+                    ic1.metric(
+                        "🏢 Operatori Economici",
+                        f"{op.get('suppliers_count', 0)}",
+                        f"€ {op.get('total_spend', 0.0):,.0f}",
+                    )
+                    ic2.metric(
+                        "🏛️ Partecipate / In-House",
+                        f"{pa_part.get('suppliers_count', 0)}",
+                        f"€ {pa_part.get('total_spend', 0.0):,.0f}",
+                    )
+                    ic3.metric(
+                        "⚖️ Enti Pubblici / Staz. Appaltanti",
+                        f"{ente_p.get('suppliers_count', 0)}",
+                        f"€ {ente_p.get('total_spend', 0.0):,.0f}",
+                    )
+
+                all_roles = sorted({s.get("entity_role", "Operatore Economico") for s in sup_view})
+                sel_roles = st.multiselect(
+                    "Filtra per Ruolo Istituzionale:",
+                    options=all_roles,
+                    default=all_roles,
+                    key="v2_sup_role_filter",
+                )
+                sup_filtered = [
+                    s for s in sup_view if s.get("entity_role", "Operatore Economico") in sel_roles
+                ] if sel_roles else sup_view
+                st.dataframe(pd.DataFrame(sup_filtered), width="stretch")
 
                 sup_opts = [
-                    f"{s.get('piva') or 'NO-PIVA'} — {s['beneficiario_norm']} ({s['comuni_count']} comuni, € {s['total_spend']:,.2f})"
-                    for s in sup_view[:60]
+                    f"[{s.get('entity_role', 'Operatore Economico')}] {s.get('piva') or 'NO-PIVA'} — {s['beneficiario_norm']} ({s['comuni_count']} comuni, € {s['total_spend']:,.2f})"
+                    for s in sup_filtered[:60]
                 ]
                 sel_sup_idx = st.selectbox(
-                    "📄 Esporta Dossier Probatorio Fornitore Cross-Ente (HTML pronto stampa/PDF)",
+                    "📄 Esporta Dossier Probatorio Soggetto Cross-Ente (HTML pronto stampa/PDF)",
                     range(len(sup_opts)),
                     format_func=lambda i: sup_opts[i],
                     key="sel_dossier_sup",
                 )
-                chosen_s = sup_view[sel_sup_idx]
+                chosen_s = sup_filtered[sel_sup_idx]
                 from delibere_comunali.web.control_room_helpers import build_evidentiary_dossier_html
 
                 all_ext_sup = t_store.get_extracted_atti(
@@ -722,18 +754,21 @@ if menu == "🌍 Osservatorio Territoriale (v2)":
                     or (not sup_piva and (r.get("beneficiario_norm") or "").strip() == chosen_s["beneficiario_norm"])
                 ]
                 sup_html = build_evidentiary_dossier_html(
-                    title=f"Dossier Fornitore Cross-Ente — {chosen_s['beneficiario_norm']}",
-                    subtitle=f"Chiave: {chosen_s['supplier_key']} | Comuni: {', '.join(chosen_s.get('comuni', []))}",
+                    title=f"Dossier Soggetto Cross-Ente — {chosen_s['beneficiario_norm']}",
+                    subtitle=(
+                        f"Ruolo: {chosen_s.get('entity_role', 'Operatore Economico')} | "
+                        f"Chiave: {chosen_s['supplier_key']} | Comuni: {', '.join(chosen_s.get('comuni', []))}"
+                    ),
                     summary_kpis={
+                        "Ruolo Istituzionale": chosen_s.get("entity_role", "Operatore Economico"),
                         "Comuni Coinvolti": chosen_s["comuni_count"],
                         "Atti Totali": chosen_s["atti_count"],
                         "Spesa Netta Territoriale": f"€ {chosen_s['total_spend']:,.2f}",
-                        "Spesa Lorda Atti": f"€ {chosen_s.get('gross_spend', chosen_s['total_spend']):,.2f}",
                     },
                     atti_rows=sup_atti,
                 )
                 st.download_button(
-                    label=f"📥 Scarica Dossier Fornitore ({chosen_s.get('piva') or chosen_s['beneficiario_norm'][:20]})",
+                    label=f"📥 Scarica Dossier Soggetto ({chosen_s.get('piva') or chosen_s['beneficiario_norm'][:20]})",
                     data=sup_html.encode("utf-8"),
                     file_name=f"dossier_fornitore_{(chosen_s.get('piva') or 'benef').replace(' ', '_')}.html",
                     mime="text/html",
