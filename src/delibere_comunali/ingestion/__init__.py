@@ -10,6 +10,10 @@ Architettura v2 di ingestion territoriale a 3 livelli (Regolatore / SupTech):
 - Store Territoriale (`territorial_store`): SQLite WAL unificato (portabile su PostgreSQL).
 """
 
+from delibere_comunali.ingestion.anac_importer import (
+    AnacImportResult,
+    import_anac_dataset,
+)
 from delibere_comunali.ingestion.document_classifier_v2 import (
     DocumentClassificationV2,
     classify_document_v2,
@@ -45,12 +49,14 @@ from delibere_comunali.ingestion.portal_discovery import (
 )
 from delibere_comunali.ingestion.territorial_audit import (
     build_federated_knowledge_graph,
+    classify_entity_role,
     run_territorial_audit,
 )
 from delibere_comunali.ingestion.territorial_store import TerritorialStore
 from delibere_comunali.ingestion.triage import TriageDecision, TriageLevel, triage_atto
 
 __all__ = [
+    "AnacImportResult",
     "ComuneTarget",
     "DiscoveredPortal",
     "DiscoveryReport",
@@ -69,9 +75,11 @@ __all__ = [
     "TriageLevel",
     "build_federated_knowledge_graph",
     "classify_document_v2",
+    "classify_entity_role",
     "extract_clean_oggetto",
     "extract_iso_date",
     "extract_structured_entities_fast",
+    "import_anac_dataset",
     "import_local_data_dir",
     "is_html_error_bytes",
     "normalize_beneficiario",

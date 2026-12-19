@@ -611,8 +611,10 @@ def main():
 @click.option("--max-concurrency", default=50, type=int, help="Comuni in parallelo.")
 @click.option("--delay-per-domain", default=1.0, type=float, help="Delay (s) per singolo dominio.")
 @click.option("--max-pages", default=1, type=int, help="Numero massimo di pagine lista da seguire per comune.")
-@click.option("--include-storico", is_flag=True, default=False, help="Include anche l'archivio storico Halleyweb (sto=1 / delibere) per raccogliere più atti per ente.")
-def ingest_l0(db: str, mapping: str, provincia: str, regione: str, limit: int, max_concurrency: int, delay_per_domain: float, max_pages: int, include_storico: bool):
+@click.option("--include-storico", is_flag=True, default=False, help="Include anche l'archivio storico Halleyweb (sto=1 / delibere / bandi-di-gara) per raccogliere più atti per ente.")
+@click.option("--date-from", default=None, help="Data inizio backfill storico (YYYY-MM-DD, es. 2024-01-01).")
+@click.option("--date-to", default=None, help="Data fine backfill storico (YYYY-MM-DD, es. 2024-12-31).")
+def ingest_l0(db: str, mapping: str, provincia: str, regione: str, limit: int, max_concurrency: int, delay_per_domain: float, max_pages: int, include_storico: bool, date_from: str, date_to: str):
     """
     Ingestion territoriale v2 Livello 0: raccoglie in parallelo solo i metadati
     e applica il Triage (L0_SKIP / L1_NATIVE / L2_PRIORITY) senza scaricare PDF.
@@ -640,6 +642,8 @@ def ingest_l0(db: str, mapping: str, provincia: str, regione: str, limit: int, m
         delay_per_domain=delay_per_domain,
         max_pages=max_pages,
         include_storico=include_storico,
+        date_from=date_from,
+        date_to=date_to,
     )
     res = asyncio.run(harvester.harvest_targets(targets, scope=scope))
     click.echo(
@@ -877,6 +881,46 @@ def discover_portals(
         click.echo(f"  + {p.codice_istat} {p.nome_comune} ({p.provincia}) -> [{p.scraper_adapter}] {p.url_albo_pretorio}")
 
 
+@cli.command(name="import-anac")
+@click.option("--source", required=True, help="File locale (.csv/.zip/.json/.jsonl), cartella o URL ANAC BDNCP.")
+@click.option("--db", default="data/territorial.db", help="Percorso DB SQLite territoriale.")
+@click.option("--mapping", default="mappatura_comuni_integrata.csv", help="CSV anagrafica comuni.")
+@click.option("--provincia", default=None, help="Filtra per sigla provincia (es. AV).")
+@click.option("--regione", default=None, help="Filtra per regione (es. Campania).")
+@click.option("--year-from", default=None, type=int, help="Anno iniziale serie storica (es. 2021).")
+@click.option("--year-to", default=None, type=int, help="Anno finale serie storica (es. 2026).")
+def import_anac(
+    source: str,
+    db: str,
+    mapping: str,
+    provincia: str,
+    regione: str,
+    year_from: int,
+    year_to: int,
+):
+    """
+    Importa serie storiche pluriennali ANAC Open Data / BDNCP (CSV, ZIP, JSON/JSONL o URL)
+    nello store territoriale v2, fondendole con gli atti dell'Albo Pretorio.
+    """
+    from delibere_comunali.ingestion import TerritorialStore, import_anac_dataset
+
+    store = TerritorialStore(db_path=db)
+    res = import_anac_dataset(
+        store=store,
+        source=source,
+        mapping_csv=mapping,
+        provincia=provincia,
+        regione=regione,
+        year_from=year_from,
+        year_to=year_to,
+    )
+    click.echo(
+        f"Import ANAC completato in {res.duration_sec}s | "
+        f"Righe lette: {res.rows_read} | Match Comuni: {res.rows_matched} ({res.comuni_matched} enti) | "
+        f"Importati: {res.rows_imported} | Anni: {res.years_covered}"
+    )
+
+
 if __name__ == "__main__":
     # Se viene eseguito direttamente con argomenti, usa il sistema legacy
     if len(sys.argv) > 1 and sys.argv[1] not in ['-h', '--help']:
@@ -884,7 +928,7 @@ if __name__ == "__main__":
         click_commands = ['enterprise', 'audit', 'build-kg', 'post-process-classification', 
                          'analyze-topology', 'supervised-training', 'metrics-exporter', 
                          'gdpr-delete', 'privacy-report', 'control-room', 'dashboard', 'ui',
-                         'ingest-l0', 'ingest-l1', 'ingest-l2', 'import-local-data',
+                         'ingest-l0', 'ingest-l1', 'ingest-l2', 'import-local-data', 'import-anac',
                          'discover-portals',
                          'territorial-status', 'territorial-audit', 'territorial-search']
         if sys.argv[1] in click_commands:

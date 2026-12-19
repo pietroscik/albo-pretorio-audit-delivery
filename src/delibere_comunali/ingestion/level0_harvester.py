@@ -433,16 +433,63 @@ def _extract_openweb_csrf_token(html: str) -> Optional[str]:
     return None
 
 
-def _build_openweb_csrf_url(url: str, csrf: str) -> str:
+def _format_it_date(iso_date: str) -> str:
+    """Converte `YYYY-MM-DD` in `DD/MM/YYYY` per i filtri data Halleyweb."""
+    s = (iso_date or "").strip()
+    if len(s) == 10 and s[4] == "-" and s[7] == "-":
+        return f"{s[8:10]}/{s[5:7]}/{s[0:4]}"
+    return s
+
+
+def _build_openweb_csrf_url(
+    url: str,
+    csrf: str,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+) -> str:
     pu = up.urlparse(url)
     qs = up.parse_qs(pu.query, keep_blank_values=True)
     qs["CSRF"] = [csrf]
     qs.setdefault("tabella_albo[page]", ["1"])
     qs.setdefault("tabella_albo[start]", ["0"])
-    if "albo_pretorio_full.php" in pu.path.lower():
+    if date_from:
+        qs["search_albo[DATA_ATTO_1]"] = [date_from.strip()]
+    if date_to:
+        qs["search_albo[DATA_ATTO_2]"] = [date_to.strip()]
+    if "albo_pretorio_full.php" in pu.path.lower() or date_from or date_to:
         qs.setdefault("submit", ["Cerca"])
     new_q = up.urlencode(qs, doseq=True, safe="[]")
     return up.urlunparse((pu.scheme, pu.netloc, pu.path, pu.params, new_q, pu.fragment))
+
+
+def _apply_date_range_to_seed_url(
+    url: str,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+) -> str:
+    """Applica filtri data storici (`YYYY-MM-DD`) sugli URL seed di OpenWeb e Halleyweb."""
+    if not url or (not date_from and not date_to):
+        return url
+    pu = up.urlparse(url)
+    qs = up.parse_qs(pu.query, keep_blank_values=True)
+    u_low = url.lower()
+    if "openweb" in u_low or "albo_pretorio_full" in u_low:
+        if date_from:
+            qs["search_albo[DATA_ATTO_1]"] = [date_from.strip()]
+        if date_to:
+            qs["search_albo[DATA_ATTO_2]"] = [date_to.strip()]
+        qs.setdefault("submit", ["Cerca"])
+        new_q = up.urlencode(qs, doseq=True, safe="[]")
+        return up.urlunparse((pu.scheme, pu.netloc, pu.path, pu.params, new_q, pu.fragment))
+    if "halleyweb.com" in u_low and "mc_p_ricerca" in u_low:
+        qs["sto"] = ["1"]
+        if date_from:
+            qs["data_dal"] = [_format_it_date(date_from)]
+        if date_to:
+            qs["data_al"] = [_format_it_date(date_to)]
+        new_q = up.urlencode(qs, doseq=True, safe="[]/")
+        return up.urlunparse((pu.scheme, pu.netloc, pu.path, pu.params, new_q, pu.fragment))
+    return url
 
 
 def _openweb_corrente_fallback_url(url: str) -> Optional[str]:
@@ -670,6 +717,8 @@ class Level0Harvester:
         timeout: float = 20.0,
         max_pages: int = 1,
         include_storico: bool = False,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
         fetcher: Optional[AsyncFetcher] = None,
     ) -> None:
         self.store = store
@@ -678,6 +727,8 @@ class Level0Harvester:
         self.timeout = float(timeout)
         self.max_pages = max(1, int(max_pages))
         self.include_storico = bool(include_storico)
+        self.date_from = (date_from or "").strip() or None
+        self.date_to = (date_to or "").strip() or None
         self.fetcher = fetcher
 
     async def _fetch(self, url: str) -> str:
@@ -702,15 +753,29 @@ class Level0Harvester:
                 raw_items: List[Dict[str, Any]] = []
                 visited_urls = set()
 
-                seed_urls: List[str] = [target.url_albo_pretorio]
-                if self.include_storico and target.url_albo_pretorio:
+                base_seed = _apply_date_range_to_seed_url(
+                    target.url_albo_pretorio,
+                    date_from=self.date_from,
+                    date_to=self.date_to,
+                )
+                seed_urls: List[str] = [base_seed]
+                if (self.include_storico or self.date_from or self.date_to) and target.url_albo_pretorio:
                     u_low = target.url_albo_pretorio.lower()
                     if "halleyweb.com" in u_low and "mc_p_ricerca" in u_low and "sto=1" not in u_low:
-                        seed_urls.append(up.urljoin(target.url_albo_pretorio, "mc_p_ricerca.php?servizio=&sto=1"))
+                        sto_seed = _apply_date_range_to_seed_url(
+                            up.urljoin(target.url_albo_pretorio, "mc_p_ricerca.php?servizio=&sto=1"),
+                            date_from=self.date_from,
+                            date_to=self.date_to,
+                        )
+                        if sto_seed not in seed_urls:
+                            seed_urls.append(sto_seed)
                     elif "halleyweb.com" in u_low and "mc_gridev_messi" in u_low:
                         seed_urls.append(up.urljoin(target.url_albo_pretorio, "mc_gridev_messi_datigrid.php?sto=1&x="))
                     elif "halleyweb.com" in u_low and "/atti-amministrativi/determine" in u_low:
                         seed_urls.append(target.url_albo_pretorio.replace("/determine", "/delibere"))
+                        seed_urls.append(
+                            target.url_albo_pretorio.replace("/atti-amministrativi/determine", "/bandi-di-gara")
+                        )
 
                 aio_session = None
                 if self.fetcher is None:
