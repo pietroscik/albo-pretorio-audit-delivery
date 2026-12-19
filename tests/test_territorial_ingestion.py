@@ -913,6 +913,89 @@ def test_institutional_entity_classification_and_letterhead_piva(tmp_path):
     assert rep["institutional_breakdown"][ROLE_PARTECIPATA]["suppliers_count"] == 1
 
 
+def test_date_range_backfill_and_anac_importer(tmp_path):
+    import json
+    import zipfile
+
+    from delibere_comunali.ingestion import (
+        TerritorialStore,
+        import_anac_dataset,
+        run_territorial_audit,
+    )
+    from delibere_comunali.ingestion.level0_harvester import _apply_date_range_to_seed_url
+
+    # 1. OpenWeb & Halleyweb date-range backfill URLs
+    ow = _apply_date_range_to_seed_url(
+        "https://servizi.comune.avella.av.it/openweb/albo/albo_pretorio_full.php",
+        date_from="2024-01-01",
+        date_to="2024-12-31",
+    )
+    assert "search_albo[DATA_ATTO_1]=2024-01-01" in ow
+    assert "search_albo[DATA_ATTO_2]=2024-12-31" in ow
+    assert "submit=Cerca" in ow
+
+    hw = _apply_date_range_to_seed_url(
+        "https://halleyweb.com/c064028/mc/mc_p_ricerca.php",
+        date_from="2024-01-01",
+        date_to="2024-12-31",
+    )
+    assert "sto=1" in hw
+    assert "data_dal=01/01/2024" in hw
+    assert "data_al=31/12/2024" in hw
+
+    # 2. Multi-year ANAC BDNCP importer (CSV + JSONL inside ZIP)
+    mapping_csv = tmp_path / "comuni.csv"
+    mapping_csv.write_text(
+        "codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url_albo_pretorio,scraper_adapter,is_active,homepage_url\n"
+        "064007,Avella,AV,Campania,A508,,https://a,halley_adapter,1,\n"
+        "064010,Baiano,AV,Campania,A580,,https://b,halley_adapter,1,\n",
+        encoding="utf-8",
+    )
+    anac_dir = tmp_path / "anac_data"
+    anac_dir.mkdir()
+
+    (anac_dir / "gare_2021_2024.csv").write_text(
+        "cig;cup;oggetto_lotto;denominazione_amministrazione_appaltante;importo_aggiudicazione;data_pubblicazione;cf_aggiudicatario;denominazione_aggiudicatario;tipo_scelta_contraente\n"
+        "A000000001;;Manutenzione vecchia;COMUNE DI AVELLA (AV);12000,00;2021-05-10;01583190648;HALLEY CAMPANIA S.R.L.;Affidamento diretto\n"
+        "B000000002;C11H23000010001;Servizio software gestionale 2023;COMUNE DI AVELLA (AV);28500,50;2023-03-14;01583190648;HALLEY CAMPANIA S.R.L.;Affidamento diretto\n",
+        encoding="utf-8",
+    )
+    zpath = anac_dir / "gare_2024.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        row_json = json.dumps({
+            "cig": "B000000003",
+            "oggetto": "Servizio software gestionale 2024",
+            "stazioneAppaltante": {"denominazione": "Amministrazione Comunale di Baiano"},
+            "importoAggiudicazione": 19500.0,
+            "dataPubblicazione": "2024-09-20",
+            "aggiudicatari": [{"codiceFiscale": "01583190648", "ragioneSociale": "HALLEY CAMPANIA S.R.L."}],
+        })
+        zf.writestr("bdncp_2024.jsonl", row_json + "\n")
+
+    store = TerritorialStore(db_path=tmp_path / "anac.db")
+    res = import_anac_dataset(
+        store=store,
+        source=anac_dir,
+        mapping_csv=mapping_csv,
+        provincia="AV",
+        year_from=2022,
+        year_to=2025,
+    )
+    assert res.rows_read == 3
+    assert res.rows_imported == 2  # 2021 filtered out
+    assert res.comuni_matched == 2
+    assert res.years_covered == [2023, 2024]
+
+    rep = run_territorial_audit(store, provincia="AV", sotto_soglia_threshold=40000.0)
+    assert len(rep["fascicoli_procedurali"]) == 2
+    assert len(rep["cross_entity_suppliers"]) == 1
+    assert rep["cross_entity_suppliers"][0]["piva"] == "01583190648"
+    assert rep["cross_entity_suppliers"][0]["total_spend"] == 48000.5
+    # Cumulative 28.5k + 19.5k = 48k >= 40k threshold -> triggers cross-entity smurfing alert!
+    assert len(rep["cross_entity_smurfing_alerts"]) == 1
+
+
+
 
 
 
