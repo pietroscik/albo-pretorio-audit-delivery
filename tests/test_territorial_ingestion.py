@@ -817,6 +817,47 @@ def test_dispositivo_first_amounts_and_gridev_window_open():
     assert urls == ["https://halleyweb.com/c064012/mc/mc_gridev_attachment.php?x=&id_doc=991"]
 
 
+def test_entity_resolution_and_iban_prefix_dedup(tmp_path):
+    from delibere_comunali.ingestion.level1_worker import normalize_beneficiario
+    from delibere_comunali.ingestion.territorial_audit import run_territorial_audit
+    from delibere_comunali.ingestion.territorial_store import TerritorialStore
+
+    assert normalize_beneficiario("H A2A ENERGIA S.P.A.") == "A2A ENERGIA"
+    assert normalize_beneficiario("ESECUTRICE") == ""
+    assert normalize_beneficiario("PROVINCIALE") == ""
+
+    csv_path = tmp_path / "comuni.csv"
+    csv_path.write_text(
+        "codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url_albo_pretorio,scraper_adapter,is_active,homepage_url\n"
+        "064007,Avella,AV,Campania,A508,,https://a,halley_adapter,1,\n"
+        "064010,Baiano,AV,Campania,A580,,https://b,halley_adapter,1,\n"
+        "064002,Altavilla Irpina,AV,Campania,A228,,https://c,halley_adapter,1,\n",
+        encoding="utf-8",
+    )
+    store = TerritorialStore(db_path=tmp_path / "er.db")
+    store.upsert_comuni_from_csv(csv_path)
+    store.upsert_atti_batch([
+        {"atto_uid": "e1", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "oggetto": "Canone software", "dettaglio_url": "https://a/1"},
+        {"atto_uid": "e2", "codice_istat": "064010", "nome_comune": "Baiano", "provincia": "AV", "oggetto": "Canone software", "dettaglio_url": "https://b/1"},
+        {"atto_uid": "e3", "codice_istat": "064002", "nome_comune": "Altavilla", "provincia": "AV", "oggetto": "Rifiuti", "dettaglio_url": "https://c/1"},
+        {"atto_uid": "e4", "codice_istat": "064002", "nome_comune": "Altavilla", "provincia": "AV", "oggetto": "Rifiuti 2", "dettaglio_url": "https://c/2"},
+    ])
+    # e1 has P.IVA + HALLEY CAMPANIA; e2 has ONLY HALLEY CAMPANIA -> must merge into 1 supplier across 2 Comuni
+    store.save_extraction_result({"atto_uid": "e1", "codice_istat": "064007", "provincia": "AV", "piva": "01583190648", "beneficiario_norm": "HALLEY CAMPANIA", "importo_max": 1000.0, "pdf_sha256": "s1"})
+    store.save_extraction_result({"atto_uid": "e2", "codice_istat": "064010", "provincia": "AV", "piva": "", "beneficiario_norm": "HALLEY CAMPANIA", "importo_max": 2000.0, "pdf_sha256": "s2"})
+    # e3/e4 share IBAN with prefix variants ECO vs ECOAMBIENTE -> must NOT raise a false shared_iban_alert
+    store.save_extraction_result({"atto_uid": "e3", "codice_istat": "064002", "provincia": "AV", "iban": "IT29M0760115200001045461942", "beneficiario_norm": "ECO", "importo_max": 500.0, "pdf_sha256": "s3"})
+    store.save_extraction_result({"atto_uid": "e4", "codice_istat": "064002", "provincia": "AV", "iban": "IT29M0760115200001045461942", "beneficiario_norm": "ECOAMBIENTE", "importo_max": 500.0, "pdf_sha256": "s4"})
+
+    rep = run_territorial_audit(store, provincia="AV")
+    halley = [s for s in rep["cross_entity_suppliers"] if s["piva"] == "01583190648"]
+    assert len(halley) == 1
+    assert halley[0]["comuni_count"] == 2
+    assert halley[0]["total_spend"] == 3000.0
+    assert rep["shared_iban_alerts"] == []
+
+
+
 
 
 
