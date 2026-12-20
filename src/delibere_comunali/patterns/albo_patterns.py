@@ -793,12 +793,34 @@ def extract_importi(text: str, doc_type: str = "unknown") -> List[float]:
         # Per altri documenti, usiamo solo i pattern più specifici per evitare falsi positivi
         patterns_to_use = IMPORTI_REGEX[:6]  # Solo i pattern più specifici
     
+    # Soglie legali standard del Codice Appalti (D.Lgs. 36/2023 Art. 50, D.Lgs. 50/2016 Art. 36, MePA)
+    # da scartare SOLO se precedute da formule normative ("inferiore a", "sotto soglia", "art. 50", ecc.)
+    statutory_thresholds = {
+        5_000.0,
+        40_000.0,
+        140_000.0,
+        150_000.0,
+        214_000.0,
+        215_000.0,
+        221_000.0,
+        500_000.0,
+        1_000_000.0,
+    }
+    legal_threshold_ctx_re = re.compile(
+        r"(?:inferiore\s+(?:a|ad)|al\s+di\s+sotto\s+(?:di|della\s+soglia)|"
+        r"sotto\s+(?:la\s+)?soglia|entro\s+(?:la\s+)?soglia|fino\s+(?:a|ad)\s*(?:euro|€)?|"
+        r"non\s+superiore\s+(?:a|ad)|soglia\s+(?:di|comunitaria|europea|prevista)|"
+        r"art\.?\s*(?:36|50)\b|d\.?\s*lgs\.?\s*(?:36/2023|50/2016)|ricorso\s+al\s+mepa)",
+        re.IGNORECASE,
+    )
+
     # Prova a estrarre usando i pattern appropriati
     for pattern in patterns_to_use:
-        matches = pattern.findall(text)  # Usare il metodo findall dell'oggetto pattern compilato
-        for match in matches:
+        for m_obj in pattern.finditer(text):
+            match_str = m_obj.group(1) if m_obj.lastindex else m_obj.group(0)
+            ctx_before = text[max(0, m_obj.start() - 95) : m_obj.start()]
             # Pulizia e conversione
-            clean = str(match).replace('€', '').replace('$', '').replace('£', '').strip()
+            clean = str(match_str).replace('€', '').replace('$', '').replace('£', '').strip()
             
             # Rimuovi eventuali caratteri non numerici eccetto punti e virgole
             clean = re.sub(r'[^\d.,\s]', '', clean).strip()
@@ -845,6 +867,9 @@ def extract_importi(text: str, doc_type: str = "unknown") -> List[float]:
                     if "." not in num_match and "," not in num_match and len(num_match) >= 8:
                         continue
                     float_val = float(clean_num)
+                    # Scarta citazioni della soglia legale (es. "inferiore a € 140.000,00" art. 50 D.Lgs. 36/2023)
+                    if float_val in statutory_thresholds and legal_threshold_ctx_re.search(ctx_before):
+                        continue
                     # Tetto di plausibilità per singolo atto comunale (esclude fondi nazionali PNRR/Legge di Bilancio)
                     if 0 < float_val <= 50_000_000.0:
                         importi.append(float_val)

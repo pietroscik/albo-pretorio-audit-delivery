@@ -997,6 +997,37 @@ def test_date_range_backfill_and_anac_importer(tmp_path):
     assert len(rep["cross_entity_smurfing_alerts"]) == 1
 
 
+def test_statutory_threshold_filter_and_role_precision():
+    from delibere_comunali.ingestion.territorial_audit import (
+        ROLE_OPERATORE_ECONOMICO,
+        ROLE_PARTECIPATA,
+        classify_entity_role,
+    )
+    from delibere_comunali.patterns.albo_patterns import extract_importi
+
+    # Legal threshold citation ("inferiore a € 140.000,00" Art. 50 D.Lgs. 36/2023) skipped; real award kept!
+    text_art50 = (
+        "Affidamento diretto ai sensi dell'art. 50, comma 1, lett. b) del D.Lgs. 36/2023 "
+        "per servizi di importo inferiore a € 140.000,00. "
+        "DETERMINA di impegnare la somma complessiva di € 2.501,00 IVA inclusa."
+    )
+    vals = extract_importi(text_art50, "Determinazione")
+    assert 2501.0 in vals
+    assert 140000.0 not in vals
+
+    # Real € 40.000,00 award WITHOUT legal-threshold phrasing is still preserved
+    text_real_40k = "DETERMINA di affidare i lavori per l'importo contrattuale di € 40.000,00."
+    assert 40000.0 in extract_importi(text_real_40k, "Determinazione")
+
+    # HALLEY CAMPANIA stays Operatore Economico even if an observed variant mentions CONSIP/ANAC
+    assert classify_entity_role(
+        "HALLEY CAMPANIA",
+        observed_names=["HALLEY CAMPANIA", "HALLEY CAMPANIA CONSIP MEPA"],
+    ) == ROLE_OPERATORE_ECONOMICO
+    assert classify_entity_role("IRPINIAMBIENTE") == ROLE_PARTECIPATA
+
+
+
 
 
 

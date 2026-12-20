@@ -115,18 +115,30 @@ def classify_entity_role(
     - `Partecipata / In-House` (società in-house, multi-utility pubbliche, centrali di committenza)
     - `Operatore Economico` (fornitori privati di mercato)
     """
+    import re as _re
+
     if is_municipal_header_piva:
         return ROLE_ENTE_PUBBLICO
 
-    candidates = [beneficiario_norm or ""] + list(observed_names or [])
-    joined = " | ".join(c.upper().strip() for c in candidates if c and c.strip())
-    if not joined:
+    primary = (beneficiario_norm or "").upper().strip()
+    candidates = [primary] + [c.upper().strip() for c in (observed_names or []) if c and c.strip()]
+    joined_all = " | ".join(c for c in candidates if c)
+    if not joined_all:
         return ROLE_OPERATORE_ECONOMICO
 
-    if any(kw in joined for kw in _ENTE_PUBBLICO_KEYWORDS):
+    if any(kw in joined_all for kw in _ENTE_PUBBLICO_KEYWORDS):
         return ROLE_ENTE_PUBBLICO
-    if any(kw in joined for kw in _PARTECIPATA_KEYWORDS):
-        return ROLE_PARTECIPATA
+
+    # Per Partecipata / In-House verifica sul nome canonico principale (con word-boundary per acronimi brevi)
+    # così eventuali varianti rumorose (es. "HALLEY CAMPANIA ... ANAC/CONSIP") non declassano un operatore privato.
+    target = primary or joined_all
+    for kw in _PARTECIPATA_KEYWORDS:
+        kw_clean = kw.strip()
+        if len(kw_clean) <= 5:
+            if _re.search(rf"\b{_re.escape(kw_clean)}\b", target):
+                return ROLE_PARTECIPATA
+        elif kw_clean in target:
+            return ROLE_PARTECIPATA
     return ROLE_OPERATORE_ECONOMICO
 
 
