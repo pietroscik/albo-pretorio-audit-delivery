@@ -103,6 +103,10 @@ Dopo un'esecuzione completa, il sistema genera:
 - **Knowledge Graph**: `knowledge_graph.gexf`, `knowledge_graph.html`
 - **Report Testuali**: `procedural_analysis_report.md`, `alert_antifrode.md`
 
+## Aggiornamento della mappatura comuni
+
+Per aggiornare URL e metadati dai dataset IndicePA con dry-run, report di provenance e gestione dei conflitti, vedere la [guida all'aggiornamento IPA](./docs/IPA_COMUNI.md).
+
 ## Comandi Disponibili
 
 Per una lista completa dei comandi disponibili, vedere [docs/CURRENT_COMMANDS.md](./docs/CURRENT_COMMANDS.md).

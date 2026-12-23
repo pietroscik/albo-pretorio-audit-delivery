@@ -13,7 +13,7 @@ repos:
     rev: 1.7.9
     hooks:
       - id: bandit
-        args: ['-r', '.', '-ll', '-ii']
+        args: ['-ll', '-ii']
 
   - repo: https://github.com/pycqa/flake8
     rev: 7.1.0
