@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -10,6 +11,7 @@ from delibere_comunali.utils.comuni_anagrafica import aggiorna_mappatura_con_ind
 from delibere_comunali.utils.indicepa import (
     ALBO_SERVICE_TYPE,
     COMUNI_CATEGORY,
+    IndicepaUpdateResult,
     aggiorna_mappatura_da_indicepa,
     codice_belfiore_da_ipa,
     normalizza_nome_comune,
@@ -17,6 +19,7 @@ from delibere_comunali.utils.indicepa import (
     scarica_amministrazioni,
     scarica_servizi_digitali,
 )
+from scripts.update_comuni_from_indicepa import _default_mapping_paths, _write_outputs
 
 
 def make_mapping() -> pd.DataFrame:
@@ -401,3 +404,30 @@ def test_existing_repository_wrapper_uses_real_indicepa(
 
     assert result.iloc[0]["url_istituzionale"] == "https://www.comune.avella.av.it"
     assert result.iloc[0]["url_albo_pretorio"].endswith("albo_pretorio_full.php")
+
+
+def test_default_mappings_skip_intentionally_deleted_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    integrated = Path("mappatura_comuni_integrata.csv")
+    integrated.write_text("codice_istat\n064008\n", encoding="utf-8")
+
+    assert _default_mapping_paths() == [integrated]
+
+
+def test_write_outputs_preserves_existing_crlf(tmp_path: Path) -> None:
+    mapping_path = tmp_path / "mappatura_comuni_integrata.csv"
+    mapping_path.write_bytes(b"codice_istat,nome_comune\r\n064008,Avella\r\n")
+    result = IndicepaUpdateResult(
+        mapping=pd.DataFrame([{"codice_istat": "064008", "nome_comune": "Avella"}]),
+        servizi=pd.DataFrame(),
+        report={},
+    )
+
+    _write_outputs(result, mapping_path, None)
+
+    content = mapping_path.read_bytes()
+    assert content.count(b"\n") == content.count(b"\r\n")
+    assert content.startswith(b"codice_istat,nome_comune\r\n")

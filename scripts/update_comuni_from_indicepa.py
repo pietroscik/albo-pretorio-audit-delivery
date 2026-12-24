@@ -30,6 +30,10 @@ DEFAULT_REPORT = Path("report/indicepa_update_report.json")
 DEFAULT_SERVIZI_OUTPUT = Path("mappatura_comuni_servizi_digitali.csv")
 
 
+def _default_mapping_paths() -> list[Path]:
+    return [path for path in DEFAULT_MAPPINGS if path.is_file()]
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Definisce gli argomenti del comando di aggiornamento incrementale."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -37,7 +41,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--mapping",
         action="append",
         type=Path,
-        help="CSV da aggiornare; ripetibile. Default: mappatura finale e integrata.",
+        help="CSV da aggiornare; ripetibile. Default: mappature principali esistenti.",
     )
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
     parser.add_argument("--servizi-output", type=Path, default=DEFAULT_SERVIZI_OUTPUT)
@@ -54,7 +58,15 @@ def _write_outputs(
     mapping_path: Path,
     servizi_output: Path | None,
 ) -> None:
-    result.mapping.to_csv(mapping_path, index=False, encoding="utf-8")
+    with mapping_path.open("rb") as mapping_file:
+        prefix = mapping_file.read(8192)
+    lineterminator = "\r\n" if b"\r\n" in prefix else "\n"
+    result.mapping.to_csv(
+        mapping_path,
+        index=False,
+        encoding="utf-8",
+        lineterminator=lineterminator,
+    )
     if servizi_output is not None:
         servizi_output.parent.mkdir(parents=True, exist_ok=True)
         result.servizi.to_csv(servizi_output, index=False, encoding="utf-8")
@@ -63,7 +75,9 @@ def _write_outputs(
 def main(argv: Sequence[str] | None = None) -> int:
     """Scarica una sola volta le fonti e aggiorna uno o più CSV."""
     args = parse_args(argv)
-    mapping_paths = args.mapping or list(DEFAULT_MAPPINGS)
+    mapping_paths = args.mapping or _default_mapping_paths()
+    if not mapping_paths:
+        raise FileNotFoundError("Nessun CSV di mappatura principale trovato")
     with requests.Session() as session:
         amministrazioni, amministrazioni_resource_id = scarica_amministrazioni(
             session,

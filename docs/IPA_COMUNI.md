@@ -26,10 +26,11 @@ Il dry-run scarica le fonti, elabora i CSV e stampa il report completo senza scr
 
 Senza ulteriori opzioni il comando:
 
-- aggiorna `mappatura_comuni_finale.csv` e `mappatura_comuni_integrata.csv` sul posto;
+- aggiorna sul posto le mappature principali esistenti: `mappatura_comuni_integrata.csv` e, se presente, `mappatura_comuni_finale.csv`, senza ricreare file eliminati;
+- conserva il fine riga del CSV esistente;
 - scrive `mappatura_comuni_servizi_digitali.csv`;
 - scrive `report/indicepa_update_report.json`;
-- scarica una sola volta le fonti e riutilizza lo stesso snapshot per entrambi i CSV.
+- scarica una sola volta le fonti e riutilizza lo stesso snapshot per tutti i CSV.
 
 Per aggiornare un solo file:
 
@@ -40,7 +41,7 @@ PYTHONPATH=src python scripts/update_comuni_from_indicepa.py \
   --servizi-output mappatura_comuni_servizi_digitali.csv
 ```
 
-I due CSV principali e il report vanno revisionati e committati insieme: il report conserva data di esecuzione, ID delle risorse, metodo di match, valori precedenti e nuovi, ID del servizio e data IPA di ogni modifica. L'export completo `mappatura_comuni_servizi_digitali.csv` è un artefatto locale di audit, rigenerabile a ogni esecuzione, e non deve essere versionato.
+I CSV principali presenti e il report vanno revisionati e committati insieme: il report conserva data di esecuzione, ID delle risorse, metodo di match, valori precedenti e nuovi, ID del servizio e data IPA di ogni modifica. L'export completo `mappatura_comuni_servizi_digitali.csv` è un artefatto locale di audit, rigenerabile a ogni esecuzione, e non deve essere versionato.
 
 ## Comportamento prudente
 
