@@ -21,9 +21,10 @@ import logging
 import re
 import threading
 import time
-import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+import requests
 
 from delibere_comunali.ingestion.level0_harvester import PerDomainRateLimiter
 from delibere_comunali.ingestion.territorial_store import TerritorialStore
@@ -113,9 +114,10 @@ def normalize_beneficiario(nome: str) -> str:
     s = nome.upper().strip()
     # Rimuovi suffisso burocratico Halleyweb ("- Progressivo Fornitore 123...")
     s = re.sub(r"[-–]?\s*PROGRESSIVO\s+FORNITORE.*$", "", s, flags=re.IGNORECASE)
-    # Rimuovi eventuali clausole descrittive o codici accodati ("EUROPRINT PER ACQUISTO...", "NETPHAROS CIG ...", "NETPHAROS PER IL")
+    # Rimuovi clausole descrittive e codici accodati
     s = re.sub(
-        r"\s+(?:CIG|CUP|PER\s+(?:ACQUISTO|FORNITURA|SERVIZI[OI]?|LAVORI|AFFIDAMENTO|LIQUIDAZIONE|INTERVENTO|MANUTENZIONE|IL|LA|LO|L['’]|I|LE|GLI))\b.*$",
+        r"\s+(?:CIG|CUP|PER\s+(?:ACQUISTO|FORNITURA|SERVIZI[OI]?|LAVORI|AFFIDAMENTO|"
+        r"LIQUIDAZIONE|INTERVENTO|MANUTENZIONE|IL|LA|LO|L['’]|I|LE|GLI))\b.*$",
         "",
         s,
         flags=re.IGNORECASE,
@@ -133,9 +135,10 @@ def normalize_beneficiario(nome: str) -> str:
         s = re.sub(sw, "", s, flags=re.IGNORECASE)
     s = re.sub(r"[^\w\s]", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
-    # Rimuovi artefatti di colonna/checkbox Halley ("H PLUXXE ITALIA", "H A2A ENERGIA", "H COOPERATIVA...")
+    # Rimuovi artefatti di colonna/checkbox Halley
     s = re.sub(
-        r"^(?:H\s+(?=[A-Z0-9]{3,}\b)|[A-Z0-9]\s+(?=(?:COOPERATIVA|CONSORZIO|ASSOCIAZIONE|FONDAZIONE|STUDIO|COMUNE|PROVINCIA|REGIONE|ISTITUTO)\b))",
+        r"^(?:H\s+(?=[A-Z0-9]{3,}\b)|[A-Z0-9]\s+(?=(?:COOPERATIVA|CONSORZIO|ASSOCIAZIONE|"
+        r"FONDAZIONE|STUDIO|COMUNE|PROVINCIA|REGIONE|ISTITUTO)\b))",
         "",
         s,
     )
@@ -143,7 +146,12 @@ def normalize_beneficiario(nome: str) -> str:
     # Scarta artefatti frammentati dove nessuna parola supera i 2 caratteri (es. "H SO ME")
     if not tokens or all(len(t) <= 2 for t in tokens):
         return ""
-    if len(s) < 3 or s.isdigit() or s in _BENEF_FALSE_POSITIVES or any(fp in s for fp in _BENEF_NOISE_SUBSTRINGS):
+    if (
+        len(s) < 3
+        or s.isdigit()
+        or s in _BENEF_FALSE_POSITIVES
+        or any(fp in s for fp in _BENEF_NOISE_SUBSTRINGS)
+    ):
         return ""
     return s
 
@@ -206,12 +214,15 @@ def _extract_dispositivo_importi(text: str, doc_type: str = "unknown") -> List[f
     # 1. Prova prima la sezione Dispositivo (ultimo blocco dopo DETERMINA/DELIBERA/DISPONE)
     matches = list(_DISPOSITIVO_SPLIT_RE.finditer(text))
     if matches:
-        disp_text = text[matches[-1].start() :]
+        start = matches[-1].start()
+        disp_text = text[start:]
         disp_vals = extract_importi(disp_text, doc_type)
         # Escludi macro-fondi >5M citati comunque in coda se c'è un contesto macro-fondo
         if disp_vals:
             filtered_disp = [
-                v for v in disp_vals if not (v >= 5_000_000.0 and _PREAMBLE_MACRO_FUND_RE.search(disp_text))
+                v
+                for v in disp_vals
+                if not (v >= 5_000_000.0 and _PREAMBLE_MACRO_FUND_RE.search(disp_text))
             ]
             if filtered_disp:
                 return filtered_disp
@@ -232,7 +243,7 @@ _PDFIUM_LOCK = threading.Lock()
 
 
 def _unwrap_p7m_bytes(payload: bytes) -> bytes:
-    """Estrae il PDF interno da un file firmato CAdES `.p7m` (DER/PEM) se non inizia già con `%PDF-`."""
+    """Estrae il PDF interno da un file CAdES `.p7m`."""
     if not payload:
         return payload
     if payload[:1024].lstrip().startswith(b"%PDF-"):
@@ -242,13 +253,14 @@ def _unwrap_p7m_bytes(payload: bytes) -> bytes:
     if start != -1:
         end = payload.rfind(b"%%EOF")
         if end != -1 and end > start:
-            return payload[start : end + 5]
+            end += 5
+            return payload[start:end]
         return payload[start:]
     return payload
 
 
 def _default_native_pdf_text(pdf_bytes: bytes) -> str:
-    """Estrae testo nativo da PDF (o `.p7m` firmato) in memoria usando `pypdfium2` (thread-safe via `_PDFIUM_LOCK`)."""
+    """Estrae testo nativo da PDF o P7M usando `pypdfium2` in modo thread-safe."""
     pdf_bytes = _unwrap_p7m_bytes(pdf_bytes)
     if not pdf_bytes or not pdf_bytes[:1024].lstrip().startswith(b"%PDF-"):
         return ""
@@ -279,43 +291,66 @@ def _default_native_pdf_text(pdf_bytes: bytes) -> str:
         return ""
 
 
-async def _default_bytes_fetch(url: str, timeout: float = 25.0, session: Any = None) -> bytes:
+async def _default_bytes_fetch(
+    url: str,
+    timeout: float = 25.0,
+    session: Any = None,
+    referer: Optional[str] = None,
+) -> bytes:
     headers = {"User-Agent": "AlboPretorioRegTechBot/2.0"}
+    request_headers = dict(headers)
+    if referer:
+        request_headers["Referer"] = referer
     try:
         import aiohttp
 
         if session is not None:
-            async with session.get(url) as resp:
+            async with session.get(url, headers=request_headers) as resp:
                 resp.raise_for_status()
                 return await resp.read()
         client_timeout = aiohttp.ClientTimeout(total=timeout)
-        async with aiohttp.ClientSession(timeout=client_timeout, headers=headers) as own_session:
+        async with aiohttp.ClientSession(
+            timeout=client_timeout, headers=request_headers
+        ) as own_session:
             async with own_session.get(url) as resp:
                 resp.raise_for_status()
                 return await resp.read()
     except ImportError:
+
         def _sync_get() -> bytes:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read()
+            response = requests.get(
+                url,
+                headers=request_headers,
+                timeout=timeout,
+            )
+            response.raise_for_status()
+            return response.content
 
         return await asyncio.to_thread(_sync_get)
 
 
 def is_html_error_bytes(payload: bytes) -> bool:
-    """Rileva pagine HTML/JS di errore (es. OpenWeb CSRF/JS) restituite al posto di un PDF."""
+    """Rileva HTML e XML restituiti al posto di un PDF, anche dopo commenti iniziali."""
     if not payload:
         return True
-    head = payload[:1500].lstrip()
-    if head.startswith(b"%PDF-") or b"%PDF-" in payload[:8192]:
+    head = payload[:8192].lstrip()
+    if head.startswith(b"%PDF-") or b"%PDF-" in head:
         return False
     low = head.lower()
-    return (
-        low.startswith(b"<!doctype html")
-        or low.startswith(b"<html")
-        or b"var openweb_csrf" in low
-        or b"si devono abilitare i javascript" in low
-    )
+    if any(
+        marker in low
+        for marker in (
+            b"<!doctype html",
+            b"<html",
+            b"<?xml",
+            b"var openweb_csrf",
+            b"si devono abilitare i javascript",
+            b"mc_p_dettaglio",
+            b"mc_gridev_dettaglio",
+        )
+    ):
+        return True
+    return b"detail-label" in low and b"detail-value" in low
 
 
 def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List[str]:
@@ -333,7 +368,9 @@ def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List
             return
         if "doc.php" in low and "&info" in low:
             return
-        if low.endswith((".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico")):
+        if low.endswith(
+            (".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico")
+        ):
             return
         full = _up.urljoin(base_url, u)
         target = high_prio if is_high else low_prio
@@ -350,6 +387,7 @@ def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List
                 "getdoc.php",
                 "doc.php",
                 "mc_attachment.php",
+                "mc_gridev_attachment.php",
                 "download-allegato",
                 "allegato/download",
                 "scarica-allegato",
@@ -378,7 +416,10 @@ def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List
     ):
         cand = m.group(1).strip()
         cand_low = cand.lower()
-        if any(bad in cand_low for bad in ("infocert", "dike", "guida_p7m", "privacy", "cookie")):
+        if any(
+            bad in cand_low
+            for bad in ("infocert", "dike", "guida_p7m", "privacy", "cookie")
+        ):
             continue
         if any(
             k in cand_low
@@ -398,7 +439,8 @@ def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List
             _add(cand, is_high=True)
 
     for m in re.finditer(
-        r"['\"]([^'\"]*(?:mc_attachment\.php|getDoc\.php|[^'\"]+\.pdf(?:\.p7m)?)[^'\"]*)['\"]",
+        r"['\"]([^'\"]*(?:mc_attachment\.php|mc_gridev_attachment\.php|getDoc\.php|"
+        r"[^'\"]+\.pdf(?:\.p7m)?)[^'\"]*)['\"]",
         text,
         re.IGNORECASE,
     ):
@@ -410,7 +452,11 @@ def _extract_pdf_urls_from_detail_html(html_bytes: bytes, base_url: str) -> List
 def _select_pdf_url(atto_row: Dict[str, Any]) -> str:
     allegati_raw = atto_row.get("allegati_json") or "[]"
     try:
-        allegati = json.loads(allegati_raw) if isinstance(allegati_raw, str) else list(allegati_raw)
+        allegati = (
+            json.loads(allegati_raw)
+            if isinstance(allegati_raw, str)
+            else list(allegati_raw)
+        )
     except Exception:
         allegati = []
     for url in allegati:
@@ -420,7 +466,7 @@ def _select_pdf_url(atto_row: Dict[str, Any]) -> str:
 
 
 def _extract_structured_html_detail_text(html_bytes: bytes) -> str:
-    """Estrae i campi strutturati (`detail-label` / `detail-value`) da schede dettaglio PA prive di PDF (es. atti scaduti Halleyweb ZF)."""
+    """Estrae `detail-label` e `detail-value` da schede HTML senza PDF."""
     if not html_bytes:
         return ""
     text = html_bytes.decode("utf-8", errors="replace")
@@ -460,11 +506,59 @@ class Level1Worker:
         self.fetcher = fetcher
         self.text_extractor = text_extractor or _default_native_pdf_text
 
-    async def _download(self, url: str, session: Any = None) -> bytes:
+    async def _download(
+        self,
+        url: str,
+        session: Any = None,
+        referer: Optional[str] = None,
+    ) -> bytes:
         await self.rate_limiter.acquire(url)
         if self.fetcher is not None:
             return await self.fetcher(url)
-        return await _default_bytes_fetch(url, session=session)
+        return await _default_bytes_fetch(url, session=session, referer=referer)
+
+    async def _resolve_pdf_bytes(self, url: str, session: Any = None) -> bytes:
+        """Segui al massimo tre passaggi HTML e sei download prima del fallback."""
+        initial_payload = await self._download(url, session=session)
+        if not is_html_error_bytes(initial_payload):
+            return initial_payload
+
+        visited = {url}
+        attempts = 0
+
+        async def resolve_html(
+            payload: bytes,
+            current_url: str,
+            depth: int,
+        ) -> Optional[bytes]:
+            nonlocal attempts
+            if depth >= 3:
+                return None
+            candidates = _extract_pdf_urls_from_detail_html(payload, current_url)
+            for candidate in candidates[:3]:
+                if attempts >= 6:
+                    break
+                if candidate in visited:
+                    continue
+                visited.add(candidate)
+                attempts += 1
+                try:
+                    candidate_bytes = await self._download(
+                        candidate,
+                        session=session,
+                        referer=current_url,
+                    )
+                except Exception:
+                    continue
+                if not is_html_error_bytes(candidate_bytes):
+                    return candidate_bytes
+                resolved = await resolve_html(candidate_bytes, candidate, depth + 1)
+                if resolved is not None:
+                    return resolved
+            return None
+
+        resolved = await resolve_html(initial_payload, url, 0)
+        return resolved if resolved is not None else initial_payload
 
     async def _process_one(
         self,
@@ -480,24 +574,14 @@ class Level1Worker:
 
         async with semaphore:
             try:
-                pdf_bytes = await self._download(url, session=session)
-                if is_html_error_bytes(pdf_bytes):
-                    # Se l'URL era una pagina di dettaglio (es. albo_dettagli_full.php / mc_p_dettaglio.php),
-                    # prova fino ai primi 3 link allegati ordinati per priorità finché uno restituisce un PDF reale
-                    resolved_pdfs = _extract_pdf_urls_from_detail_html(pdf_bytes, url)
-                    for cand_url in resolved_pdfs[:3]:
-                        try:
-                            cand_bytes = await self._download(cand_url, session=session)
-                            if not is_html_error_bytes(cand_bytes):
-                                pdf_bytes = cand_bytes
-                                break
-                        except Exception:
-                            continue
+                pdf_bytes = await self._resolve_pdf_bytes(url, session=session)
                 if is_html_error_bytes(pdf_bytes):
                     # Schede dettaglio PA valide ma senza PDF (pubblicazione scaduta per privacy, es. Halleyweb ZF)
                     detail_txt = _extract_structured_html_detail_text(pdf_bytes)
                     if len(detail_txt) >= 30:
-                        sha256 = hashlib.sha256(detail_txt.encode("utf-8", errors="ignore")).hexdigest()
+                        sha256 = hashlib.sha256(
+                            detail_txt.encode("utf-8", errors="ignore")
+                        ).hexdigest()
                         entities = extract_structured_entities_fast(
                             detail_txt, doc_type=atto.get("tipologia") or "unknown"
                         )
@@ -517,7 +601,11 @@ class Level1Worker:
                         )
                         return {"outcome": "parsed_l1", "uid": uid}
                     self.store.update_ingestion_status(uid, "invalid_html_stub")
-                    return {"outcome": "failed", "uid": uid, "error": "Risposta HTML di errore al posto del PDF"}
+                    return {
+                        "outcome": "failed",
+                        "uid": uid,
+                        "error": "Risposta HTML di errore al posto del PDF",
+                    }
 
                 sha256 = hashlib.sha256(pdf_bytes).hexdigest()
 
@@ -555,7 +643,9 @@ class Level1Worker:
                     self.store.update_ingestion_status(uid, "needs_ocr_low_prio")
                     return {"outcome": "low_prio_scan", "uid": uid}
 
-                from delibere_comunali.ingestion.document_classifier_v2 import classify_document_v2
+                from delibere_comunali.ingestion.document_classifier_v2 import (
+                    classify_document_v2,
+                )
 
                 cls_v2 = classify_document_v2(
                     text,
@@ -603,7 +693,9 @@ class Level1Worker:
             try:
                 import aiohttp
 
-                connector = aiohttp.TCPConnector(limit=self.max_concurrency, ttl_dns_cache=300)
+                connector = aiohttp.TCPConnector(
+                    limit=self.max_concurrency, ttl_dns_cache=300
+                )
                 aio_session = aiohttp.ClientSession(
                     connector=connector,
                     timeout=aiohttp.ClientTimeout(total=25.0),
