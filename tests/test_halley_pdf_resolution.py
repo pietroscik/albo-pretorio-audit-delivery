@@ -101,6 +101,28 @@ def test_level1_resolves_nested_halley_pdf(tmp_path: Path) -> None:
     assert extracted[0]["text_source"] == "native_pdf"
 
 
+def test_level1_skips_already_visited_html_links(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+    cyclic_html = f"""<!-- Halleyweb -->
+<html><body>
+<a href="{DETAIL_URL}">Scarica</a>
+<a href="{INTERMEDIATE_URL}">Scarica</a>
+</body></html>""".encode()
+    responses = {DETAIL_URL: cyclic_html, INTERMEDIATE_URL: PDF_BYTES}
+    requested: list[str] = []
+
+    async def fake_fetch(url: str) -> bytes:
+        requested.append(url)
+        return responses[url]
+
+    worker = Level1Worker(store=store, fetcher=fake_fetch)
+
+    payload = asyncio.run(worker._resolve_pdf_bytes(DETAIL_URL))
+
+    assert payload == PDF_BYTES
+    assert requested == [DETAIL_URL, INTERMEDIATE_URL]
+
+
 class _AsyncResponse:
     def __init__(self, payload: bytes) -> None:
         self.payload = payload
