@@ -31,18 +31,98 @@ def test_fascicolo_procedurale_prevents_double_counting(tmp_path: Path):
     # Avella publishes 3 acts for the SAME CIG (Determinazione + Visto Contabile + Liquidazione = €25.000 each)
     # Baiano publishes 1 act for a DIFFERENT CIG (€20.000) -> True net spend = €45.000 (NOT €95.000!)
     meta = [
-        {"atto_uid": "a1", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "tipologia": "Determinazione", "oggetto": "Affidamento", "ingestion_status": "parsed_l1"},
-        {"atto_uid": "a2", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "tipologia": "Visto Contabile", "oggetto": "Visto", "ingestion_status": "parsed_l1"},
-        {"atto_uid": "a3", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "tipologia": "Liquidazione", "oggetto": "Liquidazione", "ingestion_status": "parsed_l1"},
-        {"atto_uid": "b1", "codice_istat": "064010", "nome_comune": "Baiano", "provincia": "AV", "regione": "Campania", "tipologia": "Determinazione", "oggetto": "Affidamento Baiano", "ingestion_status": "parsed_l1"},
+        {
+            "atto_uid": "a1",
+            "codice_istat": "064007",
+            "nome_comune": "Avella",
+            "provincia": "AV",
+            "regione": "Campania",
+            "tipologia": "Determinazione",
+            "oggetto": "Affidamento",
+            "ingestion_status": "parsed_l1",
+        },
+        {
+            "atto_uid": "a2",
+            "codice_istat": "064007",
+            "nome_comune": "Avella",
+            "provincia": "AV",
+            "regione": "Campania",
+            "tipologia": "Visto Contabile",
+            "oggetto": "Visto",
+            "ingestion_status": "parsed_l1",
+        },
+        {
+            "atto_uid": "a3",
+            "codice_istat": "064007",
+            "nome_comune": "Avella",
+            "provincia": "AV",
+            "regione": "Campania",
+            "tipologia": "Liquidazione",
+            "oggetto": "Liquidazione",
+            "ingestion_status": "parsed_l1",
+        },
+        {
+            "atto_uid": "b1",
+            "codice_istat": "064010",
+            "nome_comune": "Baiano",
+            "provincia": "AV",
+            "regione": "Campania",
+            "tipologia": "Determinazione",
+            "oggetto": "Affidamento Baiano",
+            "ingestion_status": "parsed_l1",
+        },
     ]
     store.upsert_atti_batch(meta)
     store.save_extraction_results_batch(
         [
-            {"atto_uid": "a1", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "pdf_sha256": "s1", "cig": "B111111111", "piva": "02275820641", "beneficiario_norm": "ALFA", "importo_max": 25000.0},
-            {"atto_uid": "a2", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "pdf_sha256": "s2", "cig": "B111111111", "piva": "02275820641", "beneficiario_norm": "ALFA", "importo_max": 25000.0},
-            {"atto_uid": "a3", "codice_istat": "064007", "nome_comune": "Avella", "provincia": "AV", "regione": "Campania", "pdf_sha256": "s3", "cig": "B111111111", "piva": "02275820641", "beneficiario_norm": "ALFA", "importo_max": 25000.0},
-            {"atto_uid": "b1", "codice_istat": "064010", "nome_comune": "Baiano", "provincia": "AV", "regione": "Campania", "pdf_sha256": "s4", "cig": "B222222222", "piva": "02275820641", "beneficiario_norm": "ALFA", "importo_max": 20000.0},
+            {
+                "atto_uid": "a1",
+                "codice_istat": "064007",
+                "nome_comune": "Avella",
+                "provincia": "AV",
+                "regione": "Campania",
+                "pdf_sha256": "s1",
+                "cig": "B111111111",
+                "piva": "02275820641",
+                "beneficiario_norm": "ALFA",
+                "importo_max": 25000.0,
+            },
+            {
+                "atto_uid": "a2",
+                "codice_istat": "064007",
+                "nome_comune": "Avella",
+                "provincia": "AV",
+                "regione": "Campania",
+                "pdf_sha256": "s2",
+                "cig": "B111111111",
+                "piva": "02275820641",
+                "beneficiario_norm": "ALFA",
+                "importo_max": 25000.0,
+            },
+            {
+                "atto_uid": "a3",
+                "codice_istat": "064007",
+                "nome_comune": "Avella",
+                "provincia": "AV",
+                "regione": "Campania",
+                "pdf_sha256": "s3",
+                "cig": "B111111111",
+                "piva": "02275820641",
+                "beneficiario_norm": "ALFA",
+                "importo_max": 25000.0,
+            },
+            {
+                "atto_uid": "b1",
+                "codice_istat": "064010",
+                "nome_comune": "Baiano",
+                "provincia": "AV",
+                "regione": "Campania",
+                "pdf_sha256": "s4",
+                "cig": "B222222222",
+                "piva": "02275820641",
+                "beneficiario_norm": "ALFA",
+                "importo_max": 20000.0,
+            },
         ]
     )
 
@@ -67,7 +147,10 @@ def test_level1_worker_resolves_detail_html_to_direct_pdf(tmp_path: Path):
     store = TerritorialStore(tmp_path / "l1_detail.db")
     with store._connect() as conn:
         conn.execute(
-            "INSERT INTO comuni (codice_istat, nome_comune, provincia, regione, is_active) VALUES ('064007', 'Avella', 'AV', 'Campania', 1)"
+            (
+                "INSERT INTO comuni (codice_istat, nome_comune, provincia, regione, is_active) "
+                "VALUES ('064007', 'Avella', 'AV', 'Campania', 1)"
+            )
         )
     store.upsert_atti_batch(
         [
@@ -122,7 +205,8 @@ def test_level1_worker_resolves_detail_html_to_direct_pdf(tmp_path: Path):
 def test_portal_discovery_engine_discovers_and_updates_csv(tmp_path: Path):
     csv_path = tmp_path / "mappatura.csv"
     csv_path.write_text(
-        "codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,url_albo_pretorio,scraper_adapter,is_active,homepage_url\n"
+        "codice_istat,nome_comune,provincia,regione,codice_belfiore,url_istituzionale,"
+        "url_albo_pretorio,scraper_adapter,is_active,homepage_url\n"
         "64076,Quadrelle,AV,Campania,H097,,,unknown,1,\n"
         "64100,Sirignano,AV,Campania,I756,,,unknown,1,\n",
         encoding="utf-8",
@@ -130,9 +214,17 @@ def test_portal_discovery_engine_discovers_and_updates_csv(tmp_path: Path):
 
     async def fake_probe(url: str):
         if "quadrelle" in url and "openweb/albo" in url:
-            return (200, url, "<html><title>Albo Pretorio Online OpenWeb</title></html>")
+            return (
+                200,
+                url,
+                "<html><title>Albo Pretorio Online OpenWeb</title></html>",
+            )
         if "halleyweb.com/c064100" in url:
-            return (200, url, "<html><title>Halleyweb Albo Pretorio - Pubblicazioni</title></html>")
+            html = (
+                "<html><title>Halleyweb Albo Pretorio - Pubblicazioni</title>"
+                '<a href="/c064100/mc/mc_p_dettaglio.php?id_pubbl=1">Atto</a></html>'
+            )
+            return (200, url, html)
         return (404, url, "")
 
     store = TerritorialStore(tmp_path / "disc.db")
@@ -158,25 +250,32 @@ def test_level0_multipage_pagination(tmp_path: Path):
     store = TerritorialStore(tmp_path / "l0_pages.db")
     with store._connect() as conn:
         conn.execute(
-            "INSERT INTO comuni (codice_istat, nome_comune, provincia, regione, is_active) VALUES ('064007', 'Avella', 'AV', 'Campania', 1)"
+            (
+                "INSERT INTO comuni (codice_istat, nome_comune, provincia, regione, is_active) "
+                "VALUES ('064007', 'Avella', 'AV', 'Campania', 1)"
+            )
         )
 
     page1 = """
     <html><body>
-      <table><tr><td>01/07/2026</td><td>Determinazione n. 10/2026</td><td>Affidamento lavori 1</td><td><a href="albo_dettagli_full.php?id=1">Vai</a></td></tr></table>
+      <table><tr><td>01/07/2026</td><td>Determinazione n. 10/2026</td>
+      <td>Affidamento lavori 1</td><td><a href="albo_dettagli_full.php?id=1">Vai</a></td></tr></table>
       <a rel="next" href="albo_pretorio_full.php?page=2">Successiva</a>
     </body></html>
     """
     page2 = """
     <html><body>
-      <table><tr><td>02/07/2026</td><td>Determinazione n. 11/2026</td><td>Affidamento lavori 2</td><td><a href="albo_dettagli_full.php?id=2">Vai</a></td></tr></table>
+      <table><tr><td>02/07/2026</td><td>Determinazione n. 11/2026</td>
+      <td>Affidamento lavori 2</td><td><a href="albo_dettagli_full.php?id=2">Vai</a></td></tr></table>
     </body></html>
     """
 
     async def fake_fetch(url: str) -> str:
         return page2 if "page=2" in url else page1
 
-    harvester = Level0Harvester(store=store, max_pages=3, delay_per_domain=0.0, fetcher=fake_fetch)
+    harvester = Level0Harvester(
+        store=store, max_pages=3, delay_per_domain=0.0, fetcher=fake_fetch
+    )
     res = asyncio.run(
         harvester.harvest_targets(
             [
