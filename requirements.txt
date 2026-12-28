@@ -259,7 +259,7 @@ numpy
     #   sentence-transformers
     #   streamlit
     #   transformers
-nvidia-cublas==13.1.1.3
+nvidia-cublas==13.11.0.59
     # via
     #   cuda-toolkit
     #   nvidia-cudnn-cu13
