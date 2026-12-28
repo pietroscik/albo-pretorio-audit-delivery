@@ -346,7 +346,7 @@ proto-plus==1.28.2
     # via
     #   google-ai-generativelanguage
     #   google-api-core
-protobuf==5.29.6
+protobuf==7.37.1
     # via
     #   google-ai-generativelanguage
     #   google-api-core
